@@ -32,6 +32,27 @@
       ME = me.user;
       state.year = me.jalali.year;
     } catch (err) {
+      if (err && (err.offline || !navigator.onLine) && err.status !== 401 && err.status !== 403) {
+        const homeBox = document.getElementById('view-home');
+        document.getElementById('viewTitle').textContent = 'حالت آفلاین';
+        document.getElementById('todayLabel').textContent = 'عدم اتصال به اینترنت';
+        if (homeBox) {
+          homeBox.innerHTML = `
+            <div class="card pad-lg center" style="text-align:center;padding:28px 20px">
+              <div style="font-size:32px;margin-bottom:8px">📡</div>
+              <h3 style="margin-bottom:8px">اتصال اینترنت برقرار نیست</h3>
+              <p class="muted" style="margin-bottom:16px">برای دریافت اطلاعات حساب کاربری خود به اینترنت نیاز دارید. اطلاعات عمومی باشگاه و شهریه‌ها در صفحه اصلی ذخیره شده است.</p>
+              <div class="row center wrap" style="gap:10px">
+                <button type="button" class="btn primary" id="offlineRetryBtn">تلاش مجدد</button>
+                <a class="btn ghost" href="${esc(UI.PATH_PREFIX)}/">صفحه اصلی باشگاه</a>
+              </div>
+            </div>`;
+          const retry = document.getElementById('offlineRetryBtn');
+          if (retry) retry.addEventListener('click', () => location.reload());
+        }
+        window.addEventListener('online', () => location.reload(), { once: true });
+        return;
+      }
       location.href = UI.PATH_PREFIX + '/';
       return;
     }
@@ -43,6 +64,11 @@
     document.querySelectorAll('.nav-item[data-view]').forEach((b) => b.addEventListener('click', () => switchView(b.dataset.view)));
     document.getElementById('logoutBtn').addEventListener('click', async () => {
       await api('/api/logout', { method: 'POST' });
+      try {
+        if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+          navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_AUTH_CACHES' });
+        }
+      } catch (_) {}
       location.href = UI.PATH_PREFIX + '/';
     });
     document.getElementById('bellBtn').addEventListener('click', bellBox);
@@ -1011,6 +1037,9 @@
         try {
           const ins = await api('/api/me/insurance');
           if (!ins.file_data) return toast('فایلی پیدا نشد', 'warn');
+          if (!/^data:(?:image\/(?:png|jpeg|jpg|webp)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i.test(ins.file_data)) {
+            return toast('فرمت فایل بیمه معتبر نیست', 'warn');
+          }
           const isPdf = ins.file_data.startsWith('data:application/pdf');
           modal({
             title: 'فایل بیمه ورزشی',

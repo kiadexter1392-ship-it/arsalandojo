@@ -1,6 +1,7 @@
 'use strict';
 // Private member-only personal progress log routes. No AI or public credentials.
 const db = require('./db');
+const { isValidHostHeader } = require('./server');
 
 db.execWithRetry(`
 CREATE TABLE IF NOT EXISTS member_progress_logs (
@@ -21,9 +22,29 @@ function bounded(value, min, max, integer = false) {
 
 function safeWrite(ctx) {
   if (ctx.req.headers['x-wellness-request'] !== '1') return false;
+  const secFetchSite = String(ctx.req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (secFetchSite === 'cross-site') return false;
   const origin = ctx.req.headers.origin;
-  if (!origin) return true;
-  try { return new URL(origin).host === (ctx.req.headers['x-dojo-origin-host'] || ctx.req.headers.host); } catch { return false; }
+  const referer = ctx.req.headers.referer;
+  if (!origin && !referer) return true;
+  const forwardedHost = String(ctx.req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+  const originHostHdr = String(ctx.req.headers['x-dojo-origin-host'] || '').trim();
+  const rawHostHdr = String(ctx.req.headers.host || '').trim();
+  if ((forwardedHost && !isValidHostHeader(forwardedHost)) ||
+      (originHostHdr && !isValidHostHeader(originHostHdr)) ||
+      (rawHostHdr && !isValidHostHeader(rawHostHdr))) {
+    return false;
+  }
+  const expectedHost = (originHostHdr || forwardedHost || rawHostHdr).toLowerCase();
+  if (!expectedHost) return false;
+  if (origin) {
+    if (origin === 'null') return false;
+    try { return new URL(origin).host.toLowerCase() === expectedHost; } catch { return false; }
+  }
+  if (referer) {
+    try { return new URL(referer).host.toLowerCase() === expectedHost; } catch { return false; }
+  }
+  return true;
 }
 
 function direct(ctx, needMember) {

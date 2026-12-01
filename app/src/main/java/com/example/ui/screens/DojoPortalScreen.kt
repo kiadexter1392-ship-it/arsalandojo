@@ -1412,7 +1412,7 @@ fun DojoPortalScreen(
                             builtInZoomControls = false
                             displayZoomControls = false
                             textZoom = 100
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         }
 
                         webChromeClient = object : WebChromeClient() {
@@ -1509,12 +1509,19 @@ fun DojoPortalScreen(
                             ): Boolean {
                                 val uri = request?.url ?: return false
                                 val scheme = uri.scheme?.lowercase() ?: ""
-                                if (scheme == "about" || scheme == "javascript" || scheme == "data" || scheme == "blob") {
+                                if (scheme == "javascript") {
+                                    return true
+                                }
+                                if (scheme == "about" || scheme == "data" || scheme == "blob") {
                                     return false
                                 }
                                 if (scheme == "intent") {
                                     runCatching {
-                                        val intent = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+                                        val intent = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME).apply {
+                                            addCategory(Intent.CATEGORY_BROWSABLE)
+                                            component = null
+                                            selector = null
+                                        }
                                         ctx.startActivity(intent)
                                     }.onFailure {
                                         onToast("برنامه‌ای برای باز کردن این لینک یافت نشد")
@@ -1528,13 +1535,14 @@ fun DojoPortalScreen(
                                     return true
                                 }
                                 val host = uri.host?.lowercase() ?: ""
-                                return if (host == "arsalan.up.railway.app" || host.endsWith(".arsalan.up.railway.app")) {
-                                    false
-                                } else {
+                                if (host == "arsalan.up.railway.app" || host.endsWith(".arsalan.up.railway.app")) {
+                                    return scheme != "https"
+                                }
+                                if (scheme == "https" || scheme == "http") {
                                     runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                                         .onFailure { onToast("امکان باز کردن لینک خارجی وجود ندارد") }
-                                    true
                                 }
+                                return true
                             }
 
                             override fun onReceivedError(
@@ -1808,6 +1816,28 @@ internal fun LuxuryPurpleAmbientBackdrop(modifier: Modifier = Modifier) {
     )
 }
 
+private fun isAllowedDojoDownloadUrl(url: URL): Boolean {
+    if (!url.protocol.equals("https", ignoreCase = true)) return false
+    val host = url.host?.lowercase() ?: return false
+    return host == "arsalan.up.railway.app" || host.endsWith(".arsalan.up.railway.app")
+}
+
+private fun sanitizeExportFileName(raw: String?, fallback: String): String {
+    val clean = (raw ?: "")
+        .trim('"', ' ', ';')
+        .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        .trimStart('.')
+    return if (clean.isBlank() || clean == "." || clean == "..") fallback else clean.take(100)
+}
+
+private fun resolveContainedExportTarget(context: Context, safeName: String): File? {
+    val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+    val dirCanonical = dir.canonicalPath
+    val target = File(dir, safeName)
+    if (!target.canonicalPath.startsWith(dirCanonical + File.separator)) return null
+    return target
+}
+
 private suspend fun downloadAndShareFile(
     context: Context,
     url: String,
@@ -1817,9 +1847,11 @@ private suspend fun downloadAndShareFile(
     runCatching {
         runCatching { CookieManager.getInstance().flush() }
         var currentUrl = URL(url)
+        if (!isAllowedDojoDownloadUrl(currentUrl)) return@withContext false
         var conn: HttpURLConnection? = null
         var hops = 0
         while (hops < 4) {
+            if (!isAllowedDojoDownloadUrl(currentUrl)) return@withContext false
             val candidate = (currentUrl.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 10000
@@ -1834,7 +1866,9 @@ private suspend fun downloadAndShareFile(
                 candidate.disconnect()
                 if (location.isNullOrBlank()) return@withContext false
                 val nextUrl = URL(currentUrl, location)
-                if (!nextUrl.host.equals(currentUrl.host, ignoreCase = true)) return@withContext false
+                if (!isAllowedDojoDownloadUrl(nextUrl) || !nextUrl.host.equals(currentUrl.host, ignoreCase = true)) {
+                    return@withContext false
+                }
                 currentUrl = nextUrl
                 hops++
                 continue
@@ -1853,15 +1887,31 @@ private suspend fun downloadAndShareFile(
             ?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrNull() }
         val plainName = dispHeader
             ?.let { Regex("""filename\s*=\s*"?([^";\r\n]+)"?""", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1) }
-        val rawName = (utf8Name ?: plainName ?: URLUtil.guessFileName(currentUrl.toString(), dispHeader, mimeType))
-            .trim('"', ' ', ';')
-            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            .takeIf { it.isNotEmpty() }
-            ?: "arslan-dojo-export.csv"
-        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val target = File(dir, rawName)
+        val rawName = sanitizeExportFileName(
+            utf8Name ?: plainName ?: URLUtil.guessFileName(currentUrl.toString(), dispHeader, mimeType),
+            "arslan-dojo-export.csv"
+        )
+        val target = resolveContainedExportTarget(context, rawName) ?: run {
+            activeConn.disconnect()
+            return@withContext false
+        }
+        val maxDownloadBytes = 15 * 1024 * 1024
+        var totalBytes = 0
+        val buf = ByteArray(8192)
         activeConn.inputStream.use { input ->
-            target.outputStream().use { out -> input.copyTo(out) }
+            target.outputStream().use { out ->
+                while (true) {
+                    val read = input.read(buf)
+                    if (read == -1) break
+                    totalBytes += read
+                    if (totalBytes > maxDownloadBytes) {
+                        activeConn.disconnect()
+                        runCatching { target.delete() }
+                        return@withContext false
+                    }
+                    out.write(buf, 0, read)
+                }
+            }
         }
         activeConn.disconnect()
 
@@ -1877,6 +1927,7 @@ private fun saveDataUriAndShare(
     mimeType: String?
 ): Boolean {
     return runCatching {
+        if (!dataUrl.startsWith("data:", ignoreCase = true) || dataUrl.length > 14 * 1024 * 1024) return false
         val commaIndex = dataUrl.indexOf(',')
         if (commaIndex == -1) return false
         val header = dataUrl.substring(5, commaIndex)
@@ -1889,11 +1940,9 @@ private fun saveDataUriAndShare(
         } else {
             Uri.decode(payload).toByteArray(Charsets.UTF_8)
         }
-        val safeName = (fileName ?: "arslan-dojo-export")
-            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            .ifBlank { "arslan-dojo-export" }
-        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val target = File(dir, safeName)
+        if (bytes.size > 10 * 1024 * 1024) return false
+        val safeName = sanitizeExportFileName(fileName, "arslan-dojo-export")
+        val target = resolveContainedExportTarget(context, safeName) ?: return false
         target.writeBytes(bytes)
         shareExportedFile(context, target, resolvedMime, safeName)
         true

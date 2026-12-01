@@ -2,8 +2,8 @@
 // Server-side only. Set the secret in the service environment, never in argv.
 const role = process.argv[2];
 const { ACCOUNT_USERNAME: username, ACCOUNT_PASSWORD: password } = process.env;
-if (!['admin', 'coach'].includes(role) || !/^[-a-zA-Z0-9._]{3,30}$/.test(username || '') || typeof password !== 'string' || password.length < 12) {
-  console.error('Set ACCOUNT_USERNAME and a private ACCOUNT_PASSWORD of at least 12 characters; run node scripts/reset-account-password.js admin|coach.');
+if (!['admin', 'coach'].includes(role) || !/^[-a-zA-Z0-9._]{3,30}$/.test(username || '') || typeof password !== 'string' || password.length < 8) {
+  console.error('Set ACCOUNT_USERNAME and a private ACCOUNT_PASSWORD of at least 8 characters; run node scripts/reset-account-password.js admin|coach.');
   process.exit(1);
 }
 const db = require('../shared/db');

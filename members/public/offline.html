@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#6d28d9">
+  <title>حالت آفلاین — باشگاه آنلاین ارسلان دوجو</title>
+  <style>
+    :root {
+      --bg: #f3ebff;
+      --purple: #6d28d9;
+      --purple-dark: #4c1d95;
+      --gold: #d4a853;
+      --text: #1a1a2e;
+      --muted: #5e5470;
+      --glass: rgba(255, 255, 255, 0.78);
+      --border: rgba(124, 58, 237, 0.24);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Vazirmatn', Tahoma, system-ui, -apple-system, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      direction: rtl;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 15% 20%, rgba(109, 40, 217, 0.24), transparent 55%),
+        radial-gradient(circle at 85% 80%, rgba(212, 168, 83, 0.18), transparent 55%),
+        linear-gradient(180deg, #f3ebff 0%, #e9d8fd 100%);
+    }
+    .offline-card {
+      width: 100%;
+      max-width: 440px;
+      background: var(--glass);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      padding: 28px 24px;
+      box-shadow: 0 18px 42px rgba(76, 29, 149, 0.14);
+      text-align: center;
+    }
+    .mark {
+      width: 64px;
+      height: 64px;
+      margin: 0 auto 14px;
+      display: grid;
+      place-items: center;
+      border-radius: 18px;
+      background: rgba(109, 40, 217, 0.08);
+      border: 1px solid rgba(109, 40, 217, 0.18);
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--purple-dark);
+      background: rgba(109, 40, 217, 0.12);
+      margin-bottom: 12px;
+    }
+    h1 {
+      font-size: 20px;
+      font-weight: 800;
+      margin-bottom: 10px;
+      color: var(--text);
+    }
+    p {
+      font-size: 14px;
+      line-height: 1.8;
+      color: var(--muted);
+      margin-bottom: 20px;
+    }
+    .actions {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 48px;
+      padding: 12px 18px;
+      border-radius: 12px;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+      border: none;
+      transition: transform 0.15s ease, opacity 0.15s ease;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary {
+      background: linear-gradient(135deg, #6d28d9 0%, #4c1d95 100%);
+      color: #ffffff;
+      box-shadow: 0 8px 20px rgba(109, 40, 217, 0.25);
+    }
+    .btn-ghost {
+      background: rgba(255, 255, 255, 0.72);
+      color: var(--purple-dark);
+      border: 1px solid var(--border);
+    }
+    .status-note {
+      margin-top: 14px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <main class="offline-card" role="main">
+    <div class="mark" aria-hidden="true">
+      <svg viewBox="0 0 48 48" width="38" height="38">
+        <defs>
+          <linearGradient id="offEnso" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#ff6b5e"></stop>
+            <stop offset="100%" stop-color="#d4a853"></stop>
+          </linearGradient>
+        </defs>
+        <path d="M33.5 8.6A19 19 0 1 0 42.6 27.4" fill="none" stroke="url(#offEnso)" stroke-width="4.6" stroke-linecap="round"></path>
+        <circle cx="24" cy="24" r="4.2" fill="url(#offEnso)"></circle>
+      </svg>
+    </div>
+    <span class="pill" id="netPill">حالت آفلاین</span>
+    <h1>اتصال اینترنت برقرار نیست</h1>
+    <p>در حال حاضر به اینترنت دسترسی ندارید. اطلاعات ذخیره‌شده صفحه اصلی، شهریه‌ها و شماره کارت باشگاه همچنان قابل مشاهده است.</p>
+    <div class="actions">
+      <button type="button" class="btn btn-primary" id="retryBtn">تلاش مجدد برای اتصال</button>
+      <a class="btn btn-ghost" href="./">مشاهده صفحه اصلی باشگاه</a>
+    </div>
+    <div class="status-note" id="netStatusNote">با برقراری اینترنت، صفحه به‌صورت خودکار به‌روزرسانی می‌شود.</div>
+  </main>
+  <script>
+    (function () {
+      var retryBtn = document.getElementById('retryBtn');
+      var pill = document.getElementById('netPill');
+      var note = document.getElementById('netStatusNote');
+      if (retryBtn) {
+        retryBtn.addEventListener('click', function () {
+          location.reload();
+        });
+      }
+      window.addEventListener('online', function () {
+        if (pill) pill.textContent = 'اتصال برقرار شد';
+        if (note) note.textContent = 'در حال بارگذاری مجدد صفحه...';
+        setTimeout(function () { location.reload(); }, 400);
+      });
+    })();
+  </script>
+</body>
+</html>

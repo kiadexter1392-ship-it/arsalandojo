@@ -17,7 +17,13 @@
       const row=data.records.find(r=>r.data.title===info.title);
       if(!modal.isConnected)return;
       const body=modal.querySelector('#sportAcademyDetails');
-      body.innerHTML=row?`<h4>محتوای ثبت‌شدهٔ مربی</h4><p>${e(row.data.description)}</p>${['video_url','basics_url'].filter(k=>row.data[k]).map(k=>`<p><a href="${e(row.data[k])}" target="_blank" rel="noopener noreferrer">${k==='video_url'?'ویدیوی تمرینات آکادمی':e(row.data.basics_title||'آموزش پایهٔ انتخاب‌شده توسط مربی')}</a></p>`).join('')}`:'<p>هنوز ویدیو یا معرفی اختصاصی آکادمی برای این رشته ثبت نشده است.</p>';
+      const safeLink = (raw) => {
+        try {
+          const parsed = new URL(String(raw || '').trim());
+          return (parsed.protocol === 'https:' || parsed.protocol === 'http:') ? parsed.href : '';
+        } catch { return ''; }
+      };
+      body.innerHTML=row?`<h4>محتوای ثبت‌شدهٔ مربی</h4><p>${e(row.data.description)}</p>${['video_url','basics_url'].map(k=>[k,safeLink(row.data[k])]).filter(([,u])=>u).map(([k,u])=>`<p><a href="${e(u)}" target="_blank" rel="noopener noreferrer">${k==='video_url'?'ویدیوی تمرینات آکادمی':e(row.data.basics_title||'آموزش پایهٔ انتخاب‌شده توسط مربی')}</a></p>`).join('')}`:'<p>هنوز ویدیو یا معرفی اختصاصی آکادمی برای این رشته ثبت نشده است.</p>';
     }catch(error){if(modal.isConnected)modal.querySelector('#sportAcademyDetails').textContent=error.message;}
   }
   window.SportCatalog={show,catalog};

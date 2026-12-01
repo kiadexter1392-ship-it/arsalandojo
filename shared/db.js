@@ -396,13 +396,17 @@ migrateLegacyBlobsToStorage();
 /* -------------------------------- رمز عبور -------------------------------- */
 
 function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
-  const hash = crypto.scryptSync(String(password), salt, 64, { N: 16384, r: 8, p: 1 }).toString('hex');
+  if (typeof password !== 'string' || !password || password.length > 512) {
+    throw Object.assign(new Error('رمز عبور نامعتبر یا بیش از حد طولانی است'), { status: 400 });
+  }
+  const hash = crypto.scryptSync(password, salt, 64, { N: 16384, r: 8, p: 1 }).toString('hex');
   return { hash, salt };
 }
 
 function verifyPassword(password, hash, salt) {
   try {
-    const calc = crypto.scryptSync(String(password), salt, 64, { N: 16384, r: 8, p: 1 });
+    if (typeof password !== 'string' || !password || password.length > 512 || !hash || !salt) return false;
+    const calc = crypto.scryptSync(password, salt, 64, { N: 16384, r: 8, p: 1 });
     const given = Buffer.from(String(hash), 'hex');
     return given.length === calc.length && crypto.timingSafeEqual(calc, given);
   } catch {
@@ -518,7 +522,14 @@ function createUser(data, role = 'member') {
   const { hash, salt } = hashPassword(data.password);
   const ts = now();
   const colors = ['#e2483d', '#d9a441', '#3fa7d6', '#5cb85c', '#a06cd5', '#ef7f57', '#2fa8a0'];
-  const color = data.avatar_color || colors[(data.full_name || 'a').length % colors.length];
+  let color = colors[(data.full_name || 'a').length % colors.length];
+  if (data.avatar_color !== undefined && data.avatar_color !== null && data.avatar_color !== '') {
+    const rawColor = String(data.avatar_color).trim();
+    if (!/^#[0-9a-fA-F]{6}$/.test(rawColor)) {
+      throw Object.assign(new Error('کد رنگ آواتار نامعتبر است'), { status: 400 });
+    }
+    color = rawColor.toLowerCase();
+  }
   const info = run(
     `INSERT INTO users (role, full_name, username, email, phone, password_hash, password_salt, gender, birth_date, age,
       weight_kg, height_cm, belt, style, experience, join_date, notes, avatar_color, active, created_at, updated_at, discipline, blood_group)
@@ -566,6 +577,16 @@ function updateUser(id, data) {
           if (existing && existing.id !== Number(id)) {
             throw Object.assign(new Error('این جیمیل قبلاً برای حساب دیگری ثبت شده است'), { status: 409 });
           }
+        }
+      } else if (key === 'avatar_color') {
+        if (v === null || v === '') {
+          v = '#e2483d';
+        } else {
+          const rawColor = String(v).trim();
+          if (!/^#[0-9a-fA-F]{6}$/.test(rawColor)) {
+            throw Object.assign(new Error('کد رنگ آواتار نامعتبر است'), { status: 400 });
+          }
+          v = rawColor.toLowerCase();
         }
       } else {
         if (['age', 'weight_kg', 'height_cm'].includes(key)) v = v === null || v === '' ? null : Number(v);
@@ -1276,21 +1297,44 @@ function stats() {
 
 /* --------------------------------- API Keys -------------------------------- */
 
+function hashApiKey(key) {
+  return crypto.createHash('sha256').update(String(key)).digest('hex');
+}
+
+function maskApiKey(key) {
+  const s = String(key || '');
+  if (s.startsWith('sha256:')) {
+    const parts = s.split(':');
+    return parts[2] || 'arslan_***';
+  }
+  return s.length > 21 ? `${s.slice(0, 15)}...${s.slice(-6)}` : 'arslan_***';
+}
+
 function createApiKey(userId, name = 'default', permissions = 'read') {
   const key = 'arslan_' + crypto.randomBytes(32).toString('hex');
+  const stored = `sha256:${hashApiKey(key)}:${key.slice(0, 15)}...${key.slice(-6)}`;
   run('INSERT INTO api_keys (key, user_id, name, permissions, created_at) VALUES (?,?,?,?,?)',
-    key, Number(userId), name, permissions, now());
+    stored, Number(userId), name, permissions, now());
   return { key, name, permissions };
 }
 
 function apiKeyUser(key) {
-  if (!key || !key.startsWith('arslan_')) return null;
-  const row = get(
-    'SELECT ak.*, u.role FROM api_keys ak JOIN users u ON u.id = ak.user_id WHERE ak.key = ? AND ak.active = 1',
-    key
+  if (!key || typeof key !== 'string' || key.length > 256 || !key.startsWith('arslan_')) return null;
+  const digest = hashApiKey(key);
+  let row = get(
+    'SELECT ak.*, u.role FROM api_keys ak JOIN users u ON u.id = ak.user_id WHERE ak.key LIKE ? AND ak.active = 1',
+    `sha256:${digest}:%`
   );
+  if (!row) {
+    // Legacy plaintext key compatibility check
+    const legacy = get(
+      'SELECT ak.*, u.role FROM api_keys ak JOIN users u ON u.id = ak.user_id WHERE ak.key = ? AND ak.active = 1',
+      key
+    );
+    if (legacy) row = legacy;
+  }
   if (!row) return null;
-  run('UPDATE api_keys SET last_used = ? WHERE key = ?', now(), key);
+  run('UPDATE api_keys SET last_used = ? WHERE key = ?', now(), row.key);
   const user = findById(row.user_id);
   if (!user || !user.active) return null;
   user.apiPermissions = row.permissions;
@@ -1298,7 +1342,8 @@ function apiKeyUser(key) {
 }
 
 function listApiKeys(userId) {
-  return all('SELECT id, key, name, permissions, created_at, last_used FROM api_keys WHERE user_id = ? ORDER BY created_at DESC', Number(userId));
+  return all('SELECT id, key, name, permissions, created_at, last_used FROM api_keys WHERE user_id = ? ORDER BY created_at DESC', Number(userId))
+    .map((k) => ({ ...k, key: maskApiKey(k.key) }));
 }
 
 function deleteApiKey(keyId, userId) {

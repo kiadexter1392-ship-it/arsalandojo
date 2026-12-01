@@ -154,26 +154,84 @@ function rawHttpGet(urlStr, headers = {}) {
     assert.equal(coachLogin.status, 200);
     const coachCookie = coachLogin.cookie;
 
-    // 2. Magic-byte rejection for spoofed MIME/data URLs
+    // 2. Magic-byte & structure rejection for spoofed MIME/data URLs & active PDFs
     assert.equal((await api('/api/me/photo', { photo_data: FAKE_PNG }, kiaCookie)).status, 400);
     assert.equal((await api('/api/me/insurance', { file_data: FAKE_PDF, file_name: 'fake.pdf' }, kiaCookie)).status, 400);
+    const ACTIVE_JS_PDF = 'data:application/pdf;base64,' + Buffer.from('%PDF-1.4\n1 0 obj\n<< /OpenAction << /S /JavaScript /JS (app.alert(1)) >> >>\nendobj\ntrailer\n<<>>\n%%EOF\n', 'utf8').toString('base64');
+    assert.equal((await api('/api/me/insurance', { file_data: ACTIVE_JS_PDF, file_name: 'js.pdf' }, kiaCookie)).status, 400);
     assert.equal((await api('/api/tuition/receipts', {
       amount_toman: 1500000,
       tracking_code: 'TRK-FAKE',
       receipt_image: FAKE_PNG
     }, kiaCookie)).status, 400);
 
+    // 2b. Image metadata (tEXt/EXIF/XMP/COM) & trailing polyglot payload stripping
+    const storageMod = require('../shared/storage');
+    // Build PNG with injected tEXt chunk and trailing <?php payload after IEND
+    const pngBase = Buffer.from(PNG_1PX.split(',')[1], 'base64');
+    const textPayload = Buffer.from('Comment\0SECRET_GPS_EXIF_DATA', 'ascii');
+    const textChunk = Buffer.alloc(12 + textPayload.length);
+    textChunk.writeUInt32BE(textPayload.length, 0);
+    textChunk.write('tEXt', 4, 'ascii');
+    textPayload.copy(textChunk, 8);
+    const polyPng = Buffer.concat([
+      pngBase.subarray(0, 33),
+      textChunk,
+      pngBase.subarray(33),
+      Buffer.from('<?php system($_GET["c"]); ?>', 'ascii')
+    ]);
+    const polyPngUrl = 'data:image/png;base64,' + polyPng.toString('base64');
+    const strippedPngUp = await api('/api/me/photo', { photo_data: polyPngUrl }, kiaCookie);
+    assert.equal(strippedPngUp.status, 200);
+    const fetchedPng = Buffer.from(await (await fetch(base + '/api/me/photo', { headers: { cookie: kiaCookie } })).arrayBuffer());
+    assert.equal(fetchedPng.includes(Buffer.from('SECRET_GPS_EXIF_DATA')), false, 'PNG tEXt metadata must be stripped');
+    assert.equal(fetchedPng.includes(Buffer.from('<?php')), false, 'Trailing polyglot payload after IEND must be stripped');
+
+    // Verify JPEG EXIF APP1 & COM stripping
+    const fakeJpg = Buffer.concat([
+      Buffer.from([0xFF, 0xD8]),
+      Buffer.from([0xFF, 0xE1, 0x00, 0x0C]), Buffer.from('Exif\0\0GPS1', 'ascii'),
+      Buffer.from([0xFF, 0xFE, 0x00, 0x08]), Buffer.from('SECRET', 'ascii'),
+      Buffer.from([0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00]),
+      Buffer.from([0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x00, 0xFF, 0xD9]),
+      Buffer.from('TRAILING_PHP', 'ascii')
+    ]);
+    const cleanedJpg = storageMod.stripJpegMetadata(fakeJpg);
+    assert.equal(cleanedJpg.includes(Buffer.from('Exif')), false, 'JPEG APP1 EXIF must be stripped');
+    assert.equal(cleanedJpg.includes(Buffer.from('SECRET')), false, 'JPEG COM comment must be stripped');
+    assert.equal(cleanedJpg.includes(Buffer.from('TRAILING_PHP')), false, 'JPEG trailing payload must be stripped');
+
+    // Verify WebP EXIF & XMP chunk stripping + VP8X flag clearing
+    const vp8xChunk = Buffer.from([0x56, 0x50, 0x38, 0x58, 0x0A, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    const exifChunk = Buffer.concat([Buffer.from('EXIF'), Buffer.from([0x04, 0x00, 0x00, 0x00]), Buffer.from('GPS!')]);
+    const xmpChunk = Buffer.concat([Buffer.from('XMP '), Buffer.from([0x04, 0x00, 0x00, 0x00]), Buffer.from('XMP!')]);
+    const vp8Chunk = Buffer.concat([Buffer.from('VP8 '), Buffer.from([0x04, 0x00, 0x00, 0x00]), Buffer.from([1, 2, 3, 4])]);
+    const webpBody = Buffer.concat([vp8xChunk, exifChunk, xmpChunk, vp8Chunk]);
+    const webpHdr = Buffer.alloc(12);
+    webpHdr.write('RIFF', 0, 'ascii');
+    webpHdr.writeUInt32LE(4 + webpBody.length, 4);
+    webpHdr.write('WEBP', 8, 'ascii');
+    const cleanedWebp = storageMod.stripWebpMetadata(Buffer.concat([webpHdr, webpBody]));
+    assert.equal(cleanedWebp.includes(Buffer.from('GPS!')), false, 'WebP EXIF chunk must be stripped');
+    assert.equal(cleanedWebp.includes(Buffer.from('XMP!')), false, 'WebP XMP chunk must be stripped');
+    assert.equal(cleanedWebp[20] & (0x20 | 0x08 | 0x04), 0, 'WebP VP8X metadata flags must be cleared');
+
+    // Verify path traversal key check
+    assert.equal(storageMod.resolveSafeKey('../../etc/passwd'), null);
+    assert.equal(storageMod.resolveSafeKey('avatars/202601/../../x.png'), null);
+
     // 3. Valid uploads stored off-domain & out of SQLite blobs
     const photoUp = await api('/api/me/photo', { photo_data: PNG_1PX }, kiaCookie);
     assert.equal(photoUp.status, 200);
     assert.equal(photoUp.body.user.has_photo, true);
 
-    const insUp = await api('/api/me/insurance', { file_data: VALID_PDF, file_name: 'ins-1405.pdf' }, kiaCookie);
+    const insUp = await api('/api/me/insurance', { file_data: VALID_PDF, file_name: '../../evil/ins-1405.php' }, kiaCookie);
     assert.equal(insUp.status, 200);
     assert.equal(insUp.body.user.has_insurance, true);
 
     const insGet = await api('/api/me/insurance', null, kiaCookie);
     assert.equal(insGet.status, 200);
+    assert.equal(insGet.body.file_name, 'ins-1405.pdf', 'uploaded file_name must strip path traversal and match verified extension');
     assert.ok(insGet.body.file_data.startsWith('data:application/pdf;base64,'));
     assert.ok(insGet.body.storage_url.startsWith(storageBase + '/s/'));
 
@@ -262,6 +320,35 @@ function rawHttpGet(urlStr, headers = {}) {
     assert.equal(csvRes.status, 200);
     assert.ok(csvRes.body.includes(`"'=CMD|calc!A0"`));
 
+    // 4b. Prototype pollution stripping, Host header injection, X-XSS-Protection: 0, sensitive artifact blocking, verifyPassword safety
+    const { stripUnsafeKeys, isValidHostHeader } = require('../shared/server');
+    const cleanedObj = stripUnsafeKeys(JSON.parse('{"__proto__":{"polluted":true},"constructor":{"prototype":{"p":1}},"ok":"yes"}'));
+    assert.equal(({}).polluted, undefined);
+    assert.equal(Object.prototype.hasOwnProperty.call(cleanedObj, '__proto__'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(cleanedObj, 'constructor'), false);
+    assert.equal(cleanedObj.ok, 'yes');
+    assert.equal(isValidHostHeader('arsalan.up.railway.app'), true);
+    assert.equal(isValidHostHeader('evil.com/@trusted'), false);
+    assert.equal(isValidHostHeader('evil.com/path'), false);
+
+    // Spoofed x-forwarded-host or invalid host must be rejected with 403/400
+    assert.equal((await api('/api/profile', { full_name: 'X' }, kiaCookie, 'PUT', {
+      origin: 'https://evil.com',
+      'x-forwarded-host': 'evil.com/@trusted'
+    })).status, 403);
+    assert.equal((await rawHttpGet(base + '/ui/ui.js', { Host: 'evil.com/@bad' })).status, 400);
+
+    // Sensitive dotfiles, source maps, and DB backups must return 404/400
+    for (const blockedPath of ['/.env', '/.git/config', '/ui/ui.js.map', '/arslan-dojo.db', '/backup.sql', '/ui/ui.js;evil']) {
+      const br = await fetch(base + blockedPath);
+      assert.ok([400, 404].includes(br.status), `Expected 400/404 for ${blockedPath}, got ${br.status}`);
+    }
+
+    // verifyPassword safely rejects objects and oversized strings
+    const dbMod = require('../shared/db');
+    assert.equal(dbMod.verifyPassword({}, 'abcd', 'efgh'), false);
+    assert.equal(dbMod.verifyPassword('a'.repeat(1000), 'abcd', 'efgh'), false);
+
     // Rate limiting on login (10 attempts/15m on member /api/login)
     let got429 = false;
     for (let i = 0; i < 14; i++) {
@@ -270,9 +357,10 @@ function rawHttpGet(urlStr, headers = {}) {
     }
     assert.equal(got429, true);
 
-    // 5. Performance: gzip compression & 304 Not Modified ETag on static assets
+    // 5. Performance: gzip compression, X-XSS-Protection: 0, & 304 Not Modified ETag on static assets
     const uiRes1 = await rawHttpGet(base + '/ui/ui.js', { 'Accept-Encoding': 'gzip' });
     assert.equal(uiRes1.status, 200);
+    assert.equal(uiRes1.headers['x-xss-protection'], '0');
     assert.equal(uiRes1.headers['content-encoding'], 'gzip');
     assert.ok(uiRes1.headers.etag);
 

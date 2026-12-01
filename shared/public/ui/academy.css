@@ -354,3 +354,8 @@ button.dash-perf-row:hover { background: rgba(212,168,83,.08); }
   .dash-load-seg, .dash-cap-bar i, .dash-skill-bar i { animation: none; }
   .academy-nav-toggle svg { transition: none; }
 }
+
+.academy-invite-box { padding: 18px 20px; border-radius: 16px; border: 1px solid #b38b48; background: linear-gradient(120deg, rgba(229,206,161,.25), rgba(255,255,255,.88)); margin: 16px 0; }
+.academy-invite-box strong { display: block; font-size: 13px; margin-bottom: 10px; }
+.academy-invite-code-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; }
+.academy-invite-code-row code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 15px; font-weight: 700; padding: 8px 14px; border-radius: 10px; background: #fff; border: 1px solid var(--academy-line); letter-spacing: .04em; }

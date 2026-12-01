@@ -19,12 +19,26 @@
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(options.body);
     }
-    const res = await fetch(PATH_PREFIX + path, opts);
+    let res;
+    try {
+      res = await fetch(PATH_PREFIX + path, opts);
+    } catch (netErr) {
+      if (netErr && typeof netErr === 'object') {
+        netErr.status = netErr.status || 0;
+        netErr.offline = true;
+        throw netErr;
+      }
+      const offlineErr = new Error('اتصال اینترنت برقرار نیست؛ لطفاً شبکه خود را بررسی کنید');
+      offlineErr.status = 0;
+      offlineErr.offline = true;
+      throw offlineErr;
+    }
     let data = {};
     try { data = await res.json(); } catch { data = {}; }
     if (!res.ok || data.ok === false) {
       const err = new Error(data.error || `خطای سرور (${res.status})`);
       err.status = res.status;
+      err.offline = Boolean(data.offline);
       throw err;
     }
     return data;
@@ -43,6 +57,15 @@
       request.finally(()=>{if(pendingReads.get(path)===request)pendingReads.delete(path);}).catch(()=>{});
     }
     return request;
+  }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('offline', () => {
+      toast('اتصال اینترنت قطع شد؛ محتوای ذخیره‌شده در دسترس است.', 'warn', 4500);
+    });
+    window.addEventListener('online', () => {
+      toast('اتصال اینترنت برقرار شد.', 'ok', 3000);
+    });
   }
 
   /* -------------------------------- توست --------------------------------- */
@@ -134,7 +157,8 @@
   }
 
   function avatar(user, size = '') {
-    const c = (user && user.avatar_color) || '#e2483d';
+    const rawColor = user && user.avatar_color ? String(user.avatar_color).trim() : '';
+    const c = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : '#e2483d';
     let img = '';
     if (user && user.has_photo) {
       const isCoach = typeof document !== 'undefined' && document.body && document.body.classList.contains('coach-panel');
@@ -147,7 +171,7 @@
       }
       if (src) img = `<img class="avatar-img" decoding="async" src="${esc(src)}" alt="${esc((user && user.full_name) || 'تصویر پروفایل')}">`;
     }
-    return `<span class="avatar ${size}" style="--c:${esc(c)}">${esc(initials(user && user.full_name))}${img}</span>`;
+    return `<span class="avatar ${size}" style="--c:${c}">${esc(initials(user && user.full_name))}${img}</span>`;
   }
 
   const STATUS = {
@@ -197,10 +221,12 @@
   }
 
   function downloadFile(pathOrUrl, filename = 'download.csv') {
-    const clean = String(pathOrUrl || '');
-    const href = /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(clean) || (PATH_PREFIX && clean.startsWith(PATH_PREFIX + '/'))
+    const clean = String(pathOrUrl || '').trim();
+    if (!clean || clean.startsWith('//')) return;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(clean) && !/^(https?:|blob:)/i.test(clean)) return;
+    const href = /^(https?:|blob:)/i.test(clean) || (PATH_PREFIX && clean.startsWith(PATH_PREFIX + '/'))
       ? clean
-      : (PATH_PREFIX + clean);
+      : (PATH_PREFIX + '/' + clean.replace(/^\/+/, ''));
     const a = document.createElement('a');
     a.href = href;
     if (filename) a.download = filename;

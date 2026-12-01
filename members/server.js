@@ -51,6 +51,13 @@ function bad(ctx, msg, status = 400) {
   return null;
 }
 
+function parseYearParam(raw, fallback) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1200 || n > 2200) return null;
+  return n;
+}
+
 require('../shared/member-wellness').mount(app, needMember);
 
 /* ------------------------------ صفحه‌های HTML ----------------------------- */
@@ -66,8 +73,20 @@ function serveMemberHtml(ctx, filename) {
 app.get('/manifest.json', (ctx) => {
   const manifest = JSON.parse(fs.readFileSync(path.join(PUBLIC_DIR, 'manifest.json'), 'utf8'));
   if (ctx.req.headers['x-dojo-mount'] === '/member') {
-    manifest.start_url = manifest.scope = '/member/';
-    manifest.icons.forEach(icon => { icon.src = '/member' + icon.src; });
+    manifest.id = manifest.start_url = manifest.scope = '/member/';
+    if (Array.isArray(manifest.icons)) {
+      manifest.icons.forEach(icon => { icon.src = '/member' + icon.src; });
+    }
+    if (Array.isArray(manifest.shortcuts)) {
+      manifest.shortcuts.forEach(sc => {
+        if (sc && typeof sc.url === 'string' && sc.url.startsWith('/')) {
+          sc.url = '/member' + sc.url;
+        }
+        if (Array.isArray(sc && sc.icons)) {
+          sc.icons.forEach(icon => { icon.src = '/member' + icon.src; });
+        }
+      });
+    }
   }
   ctx.json(manifest);
 });
@@ -104,8 +123,12 @@ app.get('/health', (ctx) => {
 
 /* ورود مربی به پنل یک شاگرد (از سایت اول) */
 app.get('/impersonate', (ctx) => {
+  if (!rateLimit('imp:' + getClientIp(ctx.req), 20, 300000)) {
+    return ctx.redirect('/?error=rate-limit');
+  }
   const token = String(ctx.query.token || '').trim();
-  const row = token ? db.get('SELECT * FROM impersonations WHERE token = ?', token) : null;
+  if (!/^[a-f0-9]{24,128}$/i.test(token)) return ctx.redirect('/?error=bad-token');
+  const row = db.get('SELECT * FROM impersonations WHERE token = ?', token);
   if (!row || row.used_at) return ctx.redirect('/?error=bad-token');
   if (Date.now() - new Date(row.created_at).getTime() > 5 * 60 * 1000) return ctx.redirect('/?error=expired');
   const u = db.findById(row.user_id);
@@ -237,6 +260,11 @@ async function verifyGoogleIdToken(idToken) {
   if (!res.ok || !info || info.error) {
     throw Object.assign(new Error('توکن گوگل نامعتبر یا منقضی شده است'), { status: 401 });
   }
+  const iss = info.iss !== undefined ? String(info.iss).trim() : '';
+  if ((info.iss !== undefined || !process.env.ARSLAN_GOOGLE_VERIFY_URL) &&
+      iss !== 'https://accounts.google.com' && iss !== 'accounts.google.com') {
+    throw Object.assign(new Error('صادرکننده توکن گوگل معتبر نیست'), { status: 401 });
+  }
   const aud = String(info.aud || '').trim();
   if (!ALLOWED_GOOGLE_CLIENT_IDS.has(aud)) {
     throw Object.assign(new Error('توکن گوگل متعلق به این برنامه نیست'), { status: 401 });
@@ -258,7 +286,7 @@ async function verifyGoogleIdToken(idToken) {
 function doRegister(ctx, b) {
   const full_name = sanitize(String(b.full_name || ''));
   const username = String(b.username || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 30);
-  const password = String(b.password || '');
+  const password = b.password;
 
   if (full_name.length < 3) return 'نام و نام خانوادگی را کامل وارد کنید';
   if (!/^[a-zA-Z0-9._-]{3,20}$/.test(username)) return 'نام کاربری باید انگلیسی، بدون فاصله و حداقل ۳ حرف باشد';
@@ -272,7 +300,7 @@ function doRegister(ctx, b) {
     }
     if (email && db.findByEmail(email)) return 'این جیمیل قبلاً ثبت شده است';
   }
-  if (password.length < 6) return 'رمز عبور باید حداقل ۶ حرف باشد';
+  if (typeof password !== 'string' || password.length < 6 || password.length > 512) return 'رمز عبور باید بین ۶ تا ۵۱۲ کاراکتر باشد';
   if (b.phone && !/^[0-9+\-\s]{7,15}$/.test(String(b.phone))) return 'شماره موبایل معتبر نیست';
   if (password !== b.password2) return 'تکرار رمز عبور مطابقت ندارد';
 
@@ -498,15 +526,16 @@ function saveInsuranceHandler(ctx) {
   if (fileData.length > 2500000) {
     return bad(ctx, 'حجم فایل بیمه نباید بیشتر از ۱.۸ مگابایت باشد');
   }
+  let parsed;
   try {
-    storage.parseDataUrl(fileData, {
+    parsed = storage.parseDataUrl(fileData, {
       allowedMimes: ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'],
       maxBytes: 1850000
     });
   } catch (err) {
     return bad(ctx, 'فرمت فایل مجاز نیست؛ فقط تصویر (PNG، JPG، WEBP) یا PDF معتبر مجاز است');
   }
-  const fileName = sanitize(String(b.file_name || 'insurance-card').trim(), 120) || 'insurance-card';
+  const fileName = storage.sanitizeFileName(b.file_name || 'insurance-card', parsed.ext);
   const updated = db.setUserInsurance(u.id, { fileData, fileName });
   db.logActivity(u.id, u.full_name, 'فایل بیمه ورزشی ثبت کرد', fileName);
   ctx.json({ ok: true, user: db.publicUser(updated) });
@@ -576,7 +605,7 @@ app.post('/api/password', (ctx) => {
   }
   const { current, next } = ctx.body || {};
   if (!db.verifyPassword(current, u.password_hash, u.password_salt)) return bad(ctx, 'رمز فعلی درست نیست');
-  if (!next || String(next).length < 6) return bad(ctx, 'رمز جدید باید حداقل ۶ حرف باشد');
+  if (typeof next !== 'string' || next.length < 6 || next.length > 512) return bad(ctx, 'رمز جدید باید بین ۶ تا ۵۱۲ کاراکتر باشد');
   db.setPassword(u.id, next);
   authSession.signIn(ctx, u.id, SITE, app.cookieName);
   ctx.json({ ok: true });
@@ -608,7 +637,8 @@ app.put('/api/assignments/:id', (ctx) => {
 app.get('/api/progress', (ctx) => {
   const u = needMember(ctx);
   if (!u) return;
-  const year = Number(ctx.query.year) || todayJalali().jy;
+  const year = parseYearParam(ctx.query.year, todayJalali().jy);
+  if (year === null) return bad(ctx, 'سال شمسی معتبر نیست');
   const prog = db.progressYear(u.id, year);
   const reports = db.all('SELECT * FROM self_reports WHERE verified=1 AND user_id = ? AND year = ? ORDER BY month', u.id, year);
   const years = db.all('SELECT DISTINCT year FROM progress WHERE verified=1 AND user_id = ? ORDER BY year DESC', u.id).map((r) => r.year);
@@ -778,7 +808,8 @@ app.get('/api/club', (ctx) => {
   const u = needMember(ctx);
   if (!u) return;
   // نمای سالانه باشگاه (فقط نمره کل؛ برای انگیزه و مقایسه سالم)
-  const year = Number(ctx.query.year) || todayJalali().jy;
+  const year = parseYearParam(ctx.query.year, todayJalali().jy);
+  if (year === null) return bad(ctx, 'سال شمسی معتبر نیست');
   const rows = db.clubMatrix(year).map((r) => ({
     name: r.member.full_name,
     belt: r.member.belt,

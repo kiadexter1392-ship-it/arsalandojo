@@ -14,7 +14,7 @@
   // come only from the server schema. No icon library or fabricated counters.
   const navigationGroups = [
     { label:'نمای کلی', icon:'grid', kinds:['dashboard'] },
-    { label:'اعضا و آموزش', icon:'people', kinds:['people','users','sports','coaches','classes','attendance','meetings'] },
+    { label:'اعضا و آموزش', icon:'people', kinds:['add_coach','people','users','sports','coaches','classes','attendance','meetings'] },
     { label:'ارزیابی و پیشرفت', icon:'chart', kinds:['exams','monthly_scores','exam_results','evaluations','leaderboard'] },
     { label:'رویدادها و افتخارات', icon:'award', kinds:['competitions','honours','challenges','challenge_results'] },
     { label:'مالی و خدمات', icon:'wallet', kinds:['invoices','discounts','products','orders','nutrition'] },
@@ -134,8 +134,8 @@
     $('formError').textContent='';$('recordDialog').showModal();
   }
   function userFields(edit) {
-    if(!edit)return { full_name:{label:'نام کامل',type:'text',required:true},username:{label:'نام کاربری',type:'text',required:true},password:{label:'رمز حداقل ۱۲ کاراکتر',type:'password',required:true},role:{label:'نوع حساب',type:'select',options:['member','coach'],required:true},discipline:{label:'رشته',type:'sport'},phone:{label:'شماره تماس',type:'tel'} };
-    return {full_name:{label:'نام کامل',type:'text',required:true},phone:{label:'تلفن',type:'tel'},discipline:{label:'رشته',type:'sport'},gender:{label:'جنسیت',type:'text'},birth_date:{label:'تاریخ تولد',type:'date'},blood_group:{label:'گروه خونی',type:'select',options:['','A+','A-','B+','B-','AB+','AB-','O+','O-']},age:{label:'سن',type:'number',min:0,max:120},weight_kg:{label:'وزن',type:'number',min:0,max:400},height_cm:{label:'قد',type:'number',min:0,max:250},belt:{label:'کمربند ثبت‌شده',type:'text'},notes:{label:'توضیحات',type:'textarea'},active:{label:'حساب فعال است',type:'checkbox'},password:{label:'رمز جدید (اختیاری؛ حداقل ۱۲ کاراکتر)',type:'password'}};
+    if(!edit)return { full_name:{label:'نام کامل',type:'text',required:true},username:{label:'نام کاربری',type:'text',required:true},password:{label:'رمز حداقل ۸ کاراکتر',type:'password',required:true},role:{label:'نوع حساب',type:'select',options:['member','coach'],required:true},discipline:{label:'رشته',type:'sport'},phone:{label:'شماره تماس',type:'tel'} };
+    return {full_name:{label:'نام کامل',type:'text',required:true},phone:{label:'تلفن',type:'tel'},discipline:{label:'رشته',type:'sport'},gender:{label:'جنسیت',type:'text'},birth_date:{label:'تاریخ تولد',type:'date'},blood_group:{label:'گروه خونی',type:'select',options:['','A+','A-','B+','B-','AB+','AB-','O+','O-']},age:{label:'سن',type:'number',min:0,max:120},weight_kg:{label:'وزن',type:'number',min:0,max:400},height_cm:{label:'قد',type:'number',min:0,max:250},belt:{label:'کمربند ثبت‌شده',type:'text'},notes:{label:'توضیحات',type:'textarea'},active:{label:'حساب فعال است',type:'checkbox'},password:{label:'رمز جدید (اختیاری؛ حداقل ۸ کاراکتر)',type:'password'}};
   }
   $('closeDialog').onclick=()=>$('recordDialog').close();
   $('recordForm').onsubmit=async event=>{
@@ -159,12 +159,13 @@
     $('sectionIcon').innerHTML=icon(kind);$('sectionGroup').textContent=groupFor(kind).label;
     $('sectionBody').setAttribute('aria-busy','true');
     $('academyError').textContent='';$('sectionTools').innerHTML='';$('sectionBody').innerHTML=empty('در حال دریافت اطلاعات…');
-    $('sectionTitle').textContent=config.schema[kind]?.label||({dashboard:'داشبورد',leaderboard:'لیدربورد هر رشته',people:'اطلاعات شاگردان و مربیان',review:'بازبینی داده‌های قدیمی',audit:'گزارش تغییرات',users:'ایجاد حساب شاگرد یا مربی'}[kind]);
+    $('sectionTitle').textContent=config.schema[kind]?.label||({dashboard:'داشبورد',leaderboard:'لیدربورد هر رشته',add_coach:'افزودن مربی',people:'اطلاعات شاگردان و مربیان',review:'بازبینی داده‌های قدیمی',audit:'گزارش تغییرات',users:'ایجاد حساب شاگرد یا مربی'}[kind]);
     $('addRecord').hidden=!(config.schema[kind]?.writable||kind==='users');
     document.querySelectorAll('#academyNav button').forEach(b=>{if(b.dataset.kind===kind)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
     try{
       if(kind==='dashboard')return await dashboardView();
       if(kind==='leaderboard')return leaderboard();
+      if(kind==='add_coach')return await addCoachView();
       if(kind==='people'||kind==='users')return await peopleView();
       if(kind==='review')return await review();
       if(kind==='audit'){const d=await api('/audit');if(request===version)$('sectionBody').innerHTML=d.rows.length?`<div class="academy-scroll"><table><thead><tr><th>زمان</th><th>عملیات</th><th>بخش</th><th>شناسه</th></tr></thead><tbody>${d.rows.map(r=>`<tr><td>${esc(r.created_at)}</td><td>${esc(r.action)}</td><td>${esc(r.kind)}</td><td>${r.record_id}</td></tr>`).join('')}</tbody></table></div>`:empty();return;}
@@ -449,6 +450,99 @@
     $('sectionBody').innerHTML=empty('رشته و ماه را انتخاب کنید؛ رتبه فقط از نمرهٔ ماهانهٔ تأییدشده محاسبه می‌شود.');
     $('rankForm').onsubmit=async event=>{event.preventDefault();const query=new URLSearchParams(new FormData(event.currentTarget));try{const d=await api('/leaderboard?'+query);if(current!=='leaderboard')return;$('sectionBody').innerHTML=`<p>${esc(d.source)}</p><p class="subtle">تخفیفِ نمایش‌داده‌شده واجدشرایط بودن طبق قانون مدیر است؛ مبلغ نهایی فقط در صورتحساب مصوب مشخص می‌شود.</p>`+(d.rows.length?`<div class="academy-scroll"><table><thead><tr><th>رتبه</th><th>ورزشکار</th><th>نمره</th><th>تخفیف واجد شرایط</th></tr></thead><tbody>${d.rows.map(r=>`<tr><td>${fa(r.rank)}</td><td>${esc(r.participant)}</td><td>${fa(r.score)}</td><td>${fa(r.discount_percent)}٪</td></tr>`).join('')}</tbody></table></div>`:empty('برای این رشته و ماه هیچ نمرهٔ تأییدشده‌ای ثبت نشده است.'));}catch(err){error(err);}};
   }
+  async function addCoachView(createdBanner = null){
+    const d=await api('/coach-invites');
+    if(current!=='add_coach')return;
+    const sportOpts='<option value="">همه رشته‌ها (انتخاب توسط مربی)</option>'+config.sports.map(s=>`<option value="${esc(s)}">${esc(s)}</option>`).join('');
+    const sportRequired='<option value="">انتخاب کنید</option>'+config.sports.map(s=>`<option value="${esc(s)}">${esc(s)}</option>`).join('');
+    const coachLoginBase=location.origin+'/coach/';
+    const bannerHtml=createdBanner?`
+      <div class="academy-invite-box" id="inviteCreatedBox" role="status">
+        <strong>کد مخصوص ثبت‌نام مربی ساخته شد (فقط همین یک‌بار نمایش داده می‌شود):</strong>
+        <div class="academy-invite-code-row">
+          <code dir="ltr" id="generatedInviteCode">${esc(createdBanner.code)}</code>
+          <button type="button" class="btn sm primary" id="copyInviteCode">کپی کد مخصوص</button>
+          <button type="button" class="btn sm" id="copyInviteLink">کپی لینک ثبت‌نام مربی</button>
+        </div>
+        <p class="subtle">مربی با مراجعه به صفحهٔ ورود مربی و انتخاب تب «ثبت‌نام مربی (با کد مخصوص)» می‌تواند حساب مربی خودش را بسازد.</p>
+      </div>`:'';
+    $('sectionBody').innerHTML=`
+      <p class="academy-notice">برای اضافه کردن مربیان باشگاه دو راه دارید: یا برای هر مربی یک <b>کد مخصوص</b> بسازید تا خود مربی مثل شاگردان در صفحهٔ ورود مربی ثبت‌نام کند، یا مستقیماً همین‌جا حساب مربی را بسازید.</p>
+      ${bannerHtml}
+      <div class="academy-grid">
+        <article class="academy-record">
+          <h3>ساخت کد مخصوص ثبت‌نام مربی</h3>
+          <form id="coachInviteForm">
+            <label>نام یا توضیح دعوت (اختیاری)<input name="label" maxlength="120" placeholder="مثلاً مربی بوکس نوبت عصر"></label>
+            <label>رشته ورزشی<select name="discipline">${sportOpts}</select></label>
+            <div class="academy-form-grid">
+              <label>مدت اعتبار (روز)<input name="expires_days" type="number" min="1" max="90" value="7" required></label>
+              <label>کد دلخواه (اختیاری)<input name="custom_code" dir="ltr" maxlength="32" placeholder="خالی = ساخت خودکار"></label>
+            </div>
+            <p class="academy-error" id="inviteFormError" role="alert"></p>
+            <button type="submit" class="btn primary" id="createInviteBtn">ساخت کد مخصوص</button>
+          </form>
+        </article>
+        <article class="academy-record">
+          <h3>ثبت مستقیم مربی توسط مدیر</h3>
+          <form id="directCoachForm">
+            <label>نام و نام خانوادگی *<input name="full_name" required maxlength="120" placeholder="نام کامل مربی"></label>
+            <div class="academy-form-grid">
+              <label>نام کاربری (انگلیسی) *<input name="username" dir="ltr" required minlength="3" maxlength="30" placeholder="coach_karate"></label>
+              <label>رمز عبور (حداقل ۸ کاراکتر) *<input name="password" type="password" dir="ltr" required minlength="8" maxlength="512"></label>
+            </div>
+            <div class="academy-form-grid">
+              <label>رشته ورزشی<select name="discipline">${sportRequired}</select></label>
+              <label>شماره تماس<input name="phone" type="tel" dir="ltr" maxlength="20" placeholder="0912..."></label>
+            </div>
+            <p class="academy-error" id="directCoachError" role="alert"></p>
+            <p class="subtle" id="directCoachOk" role="status"></p>
+            <button type="submit" class="btn primary" id="createDirectCoachBtn">افزودن مستقیم مربی</button>
+          </form>
+        </article>
+      </div>
+      <h3 class="dash-person-h">کدهای مخصوص صادرشده</h3>
+      ${d.invites.length?`<div class="academy-scroll"><table><thead><tr><th>پیش‌نمایش کد</th><th>توضیح</th><th>رشته</th><th>وضعیت</th><th>ثبت‌نام‌شده</th><th>انقضا</th><th>عملیات</th></tr></thead><tbody>${d.invites.map(inv=>`<tr><td dir="ltr"><code>${esc(inv.code_prefix)}</code></td><td>${esc(inv.label||'—')}</td><td>${esc(inv.discipline||'همه رشته‌ها')}</td><td><span class="academy-role">${esc(inv.status)}</span></td><td>${inv.used_by_name?esc(`${inv.used_by_name} (@${inv.used_by_username})`):'—'}</td><td>${esc(inv.expires_at.slice(0,10))}</td><td>${inv.status==='فعال'?`<button type="button" class="btn sm ghost" data-revoke-invite="${inv.id}">لغو کد</button>`:'—'}</td></tr>`).join('')}</tbody></table></div>`:empty('هنوز کد مخصوصی برای مربیان ساخته نشده است.')}
+      <h3 class="dash-person-h">مربیان ثبت‌شده باشگاه (${fa(d.coaches.length)})</h3>
+      ${d.coaches.length?`<div class="academy-grid">${d.coaches.map(c=>`<article class="academy-record"><h3>${esc(c.full_name)}</h3><dl><dt>نام کاربری</dt><dd dir="ltr">${esc(c.username)}</dd><dt>رشته</dt><dd>${esc(c.discipline||'ثبت نشده')}</dd><dt>تلفن</dt><dd dir="ltr">${esc(c.phone||'ثبت نشده')}</dd><dt>وضعیت</dt><dd>${c.active?'فعال':'غیرفعال'}</dd></dl><div class="academy-actions"><button type="button" class="btn sm" data-coach-edit="${c.id}">ویرایش اطلاعات</button></div></article>`).join('')}</div>`:empty('هنوز مربی‌ای ثبت نشده است.')}
+    `;
+    if(createdBanner){
+      const inviteLink=coachLoginBase+'?invite='+encodeURIComponent(createdBanner.code);
+      $('copyInviteCode').onclick=async()=>{try{await navigator.clipboard.writeText(createdBanner.code);$('copyInviteCode').textContent='کپی شد ✓';}catch{$('copyInviteCode').textContent='کد را دستی کپی کنید';}};
+      $('copyInviteLink').onclick=async()=>{try{await navigator.clipboard.writeText(inviteLink);$('copyInviteLink').textContent='لینک کپی شد ✓';}catch{$('copyInviteLink').textContent='لینک آماده است';}};
+    }
+    $('coachInviteForm').onsubmit=async event=>{
+      event.preventDefault();
+      $('inviteFormError').textContent='';$('createInviteBtn').disabled=true;
+      try{
+        const payload=Object.fromEntries(new FormData(event.currentTarget));
+        const res=await api('/coach-invites','POST',payload);
+        if(current==='add_coach')await addCoachView({code:res.code});
+      }catch(err){$('inviteFormError').textContent=err.message;}
+      finally{if($('createInviteBtn'))$('createInviteBtn').disabled=false;}
+    };
+    $('directCoachForm').onsubmit=async event=>{
+      event.preventDefault();
+      $('directCoachError').textContent='';$('directCoachOk').textContent='';$('createDirectCoachBtn').disabled=true;
+      try{
+        const payload=Object.fromEntries(new FormData(event.currentTarget));
+        payload.role='coach';
+        await api('/users','POST',payload);
+        await loadPeople(true);
+        if(current==='add_coach'){await addCoachView();$('directCoachOk').textContent='حساب مربی جدید با موفقیت ساخته شد.';}
+      }catch(err){$('directCoachError').textContent=err.message;}
+      finally{if($('createDirectCoachBtn'))$('createDirectCoachBtn').disabled=false;}
+    };
+    $('sectionBody').querySelectorAll('[data-revoke-invite]').forEach(btn=>btn.onclick=async()=>{
+      if(!confirm('این کد مخصوص لغو شود؟'))return;
+      try{await api(`/coach-invites/${btn.dataset.revokeInvite}/revoke`,'POST',{});if(current==='add_coach')await addCoachView();}catch(err){error(err);}
+    });
+    const coachMap=new Map(d.coaches.map(c=>[c.id,c]));
+    $('sectionBody').querySelectorAll('[data-coach-edit]').forEach(btn=>btn.onclick=()=>{
+      const c=coachMap.get(Number(btn.dataset.coachEdit));
+      if(c)openForm({id:c.id,data:c});
+    });
+  }
   async function review(){
     const d=await api('/review');if(current!=='review')return;
     $('sectionBody').innerHTML='<p class="academy-notice">این داده‌ها منشأ قابل اعتماد ندارند و از آمار و فهرست‌های عمومی کنار گذاشته شده‌اند. فقط پس از تطبیق با اسناد واقعی، هر رکورد را جداگانه تأیید کنید. تأیید کاربر به معنی تأیید نمره‌ها یا افتخارات او نیست.</p>'+d.groups.map(g=>`<details><summary>${esc(g.table)} — ${fa(g.count)} مورد در انتظار بازبینی (حداکثر ۱۰۰ مورد در هر بار)</summary>${g.rows.map(r=>`<article class="academy-record"><pre dir="auto" style="white-space:pre-wrap">${esc(JSON.stringify(r,null,2))}</pre><button class="btn" data-verify="${g.table}/${r.id}">با سند واقعی تطبیق دادم؛ تأیید</button></article>`).join('')}</details>`).join('');
@@ -467,7 +561,7 @@
 
       const sections=[['dashboard','داشبورد'],...Object.entries(config.schema).map(([k,v])=>[k,v.label]),['leaderboard','لیدربورد هر رشته']];
       if(config.role!=='member')sections.splice(1,0,['people','اطلاعات شاگردان و مربیان']);
-      if(admin)sections.push(['users','ایجاد حساب'],['review','بازبینی داده‌های قدیمی'],['audit','گزارش تغییرات']);
+      if(admin)sections.push(['add_coach','افزودن مربی'],['users','ایجاد حساب'],['review','بازبینی داده‌های قدیمی'],['audit','گزارش تغییرات']);
       renderNavigation(sections);
       $('addRecord').onclick=()=>openForm();
       const initial=decodeURIComponent(location.hash.slice(1));await show(sections.some(([k])=>k===initial)?initial:sections[0][0]);

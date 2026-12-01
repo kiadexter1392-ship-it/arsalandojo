@@ -681,6 +681,9 @@
             try {
               const ins = await api('/api/members/' + m.id + '/insurance');
               if (!ins.file_data) return toast('فایل بیمه ثبت نشده است', 'warn');
+              if (!/^data:(?:image\/(?:png|jpeg|jpg|webp)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i.test(ins.file_data)) {
+                return toast('فرمت فایل بیمه معتبر نیست', 'warn');
+              }
               const isPdf = ins.file_data.startsWith('data:application/pdf');
               modal({
                 title: 'بیمه ورزشی — ' + m.full_name,

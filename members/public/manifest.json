@@ -1,29 +1,83 @@
 {
+  "id": "/",
   "name": "ارسلان دوجو",
   "short_name": "ارسلان دوجو",
-  "description": "باشگاه آنلاین ارسلان دوجو",
+  "description": "باشگاه آنلاین ارسلان دوجو — پنل شاگردان، برنامه تمرینی، جدول پیشرفت و اطلاعات شهریه",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#f3ebff",
   "theme_color": "#6d28d9",
   "orientation": "portrait-primary",
   "lang": "fa",
   "dir": "rtl",
-  "scope": "/",
   "categories": ["sports", "fitness"],
+  "prefer_related_applications": false,
   "icons": [
     {
       "src": "/ui/icons/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/ui/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
     },
     {
       "src": "/ui/icons/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/ui/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ],
-  "screenshots": []
+  "shortcuts": [
+    {
+      "name": "پنل شاگرد",
+      "short_name": "پنل",
+      "description": "مشاهده برنامه تمرینی و پیشرفت",
+      "url": "/panel",
+      "icons": [
+        {
+          "src": "/ui/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "شهریه و شماره کارت",
+      "short_name": "شهریه",
+      "description": "نرخ شهریه رشته‌ها و شماره کارت باشگاه",
+      "url": "/#pricing",
+      "icons": [
+        {
+          "src": "/ui/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "تماس با باشگاه",
+      "short_name": "تماس",
+      "description": "نشانی باشگاه و ارتباط در پیام‌رسان بله",
+      "url": "/#contact",
+      "icons": [
+        {
+          "src": "/ui/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ]
 }

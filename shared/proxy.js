@@ -10,20 +10,29 @@ function stripUntrustedProxyHeaders(headers) {
   return clean;
 }
 
+function isValidHostHeader(host) {
+  if (typeof host !== 'string') return false;
+  const t = host.trim();
+  return t.length > 0 && t.length <= 253 && !t.includes('..') && !t.startsWith('.') && !t.endsWith('.') && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(t);
+}
+
 // Reuse the same mount/redirect rules for /coach on the student gateway and
 // /member on the dedicated coach origin. Browser URLs always stay same-origin.
 function proxy(targetPort, { prefix = '' } = {}) {
   return (req, res) => {
     const internalToken = process.env.ARSLAN_INTERNAL_PROXY_TOKEN || '';
-    const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim() || req.headers.host || '';
+    const rawXffHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+    const rawHost = String(req.headers.host || '').trim();
+    const validXffHost = isValidHostHeader(rawXffHost) ? rawXffHost : '';
+    const validHost = isValidHostHeader(rawHost) ? rawHost : '';
+    const forwardedHost = validXffHost || validHost;
     const forwardedProto = req.headers['x-forwarded-proto'] || (req.socket && req.socket.encrypted ? 'https' : 'http');
     const headers = {
       ...stripUntrustedProxyHeaders(req.headers),
       host: `localhost:${targetPort}`,
       'x-dojo-proxy': '1',
       'x-dojo-mount': prefix,
-      'x-dojo-origin-host': forwardedHost,
-      'x-forwarded-host': req.headers['x-forwarded-host'] || req.headers.host || '',
+      ...(forwardedHost ? { 'x-dojo-origin-host': forwardedHost, 'x-forwarded-host': forwardedHost } : {}),
       'x-forwarded-proto': forwardedProto,
       ...(internalToken ? { 'x-dojo-internal': internalToken } : {})
     };

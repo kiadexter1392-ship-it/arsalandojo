@@ -42,6 +42,10 @@
 
     <section class="auth-box coach-login-card" id="auth" aria-labelledby="loginTitle">
       <span class="coach-login-mark" aria-hidden="true">◈</span>
+      <div class="coach-auth-tabs" role="tablist" aria-label="حالت ورود یا ثبت‌نام مربی">
+        <button type="button" class="coach-auth-tab active" id="coachTabLogin" role="tab" aria-selected="true">ورود مربی</button>
+        <button type="button" class="coach-auth-tab" id="coachTabRegister" role="tab" aria-selected="false">ثبت‌نام مربی (با کد مخصوص)</button>
+      </div>
       <h2 id="loginTitle">ورود مربی</h2>
       <div class="coach-login-error hidden" id="errorMsg" role="alert" aria-live="polite"></div>
       <form id="loginForm" method="POST" action="login">
@@ -56,6 +60,51 @@
         <button class="btn primary btn-full" type="submit">ورود</button>
         <a href="/" id="goMembers" class="btn ghost btn-full">سایت شاگردان ←</a>
       </form>
+      <form id="coachRegisterForm" class="hidden" autocomplete="on">
+        <p class="coach-reg-hint">کد مخصوص مربی را از مدیر باشگاه دریافت کنید و حساب مربی خودتان را بسازید.</p>
+        <div class="form-group">
+          <label for="regInviteCode">کد مخصوص مربی *</label>
+          <input id="regInviteCode" name="invite_code" type="text" class="en" dir="ltr" placeholder="COACH-XXXX-XXXX-XXXX" autocapitalize="characters" spellcheck="false" required>
+        </div>
+        <div class="coach-reg-row">
+          <div class="form-group">
+            <label for="regCoachFullName">نام و نام خانوادگی *</label>
+            <input id="regCoachFullName" name="full_name" type="text" required minlength="3" maxlength="120">
+          </div>
+          <div class="form-group">
+            <label for="regCoachUsername">نام کاربری (انگلیسی) *</label>
+            <input id="regCoachUsername" name="username" type="text" class="en" dir="ltr" required minlength="3" maxlength="20" autocapitalize="none" spellcheck="false" autocomplete="username">
+          </div>
+        </div>
+        <div class="coach-reg-row">
+          <div class="form-group">
+            <label for="regCoachDiscipline">رشته ورزشی *</label>
+            <select id="regCoachDiscipline" name="discipline" required>
+              <option value="">انتخاب کنید...</option>
+              <option value="کاراته">کاراته</option>
+              <option value="کراسفیت">کراسفیت</option>
+              <option value="بوکس">بوکس</option>
+              <option value="ژیمناستیک">ژیمناستیک</option>
+              <option value="موی تای">موی تای</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="regCoachPhone">شماره تماس</label>
+            <input id="regCoachPhone" name="phone" type="tel" class="en" dir="ltr" placeholder="0912..." maxlength="20">
+          </div>
+        </div>
+        <div class="coach-reg-row">
+          <div class="form-group">
+            <label for="regCoachPassword">رمز عبور (۶+ حرف) *</label>
+            <input id="regCoachPassword" name="password" type="password" class="en" dir="ltr" required minlength="6" maxlength="512" autocomplete="new-password">
+          </div>
+          <div class="form-group">
+            <label for="regCoachPassword2">تکرار رمز عبور *</label>
+            <input id="regCoachPassword2" name="password2" type="password" class="en" dir="ltr" required minlength="6" maxlength="512" autocomplete="new-password">
+          </div>
+        </div>
+        <button class="btn primary btn-full" id="coachRegisterBtn" type="submit">ثبت‌نام و ورود به پنل مربی</button>
+      </form>
     </section>
   </main>
 
@@ -65,11 +114,71 @@
   <script>
     (function () {
       var errorMsg = document.getElementById('errorMsg');
-      var err = new URLSearchParams(location.search).get('error');
-      if (err) {
-        errorMsg.textContent = err;
+      var loginForm = document.getElementById('loginForm');
+      var registerForm = document.getElementById('coachRegisterForm');
+      var tabLogin = document.getElementById('coachTabLogin');
+      var tabRegister = document.getElementById('coachTabRegister');
+      var titleEl = document.getElementById('loginTitle');
+      var params = new URLSearchParams(location.search);
+
+      function showErr(text) {
+        if (!text) {
+          errorMsg.textContent = '';
+          errorMsg.classList.add('hidden');
+          return;
+        }
+        errorMsg.textContent = text;
         errorMsg.classList.remove('hidden');
       }
+
+      function setMode(mode) {
+        var isReg = mode === 'register';
+        loginForm.classList.toggle('hidden', isReg);
+        registerForm.classList.toggle('hidden', !isReg);
+        tabLogin.classList.toggle('active', !isReg);
+        tabRegister.classList.toggle('active', isReg);
+        tabLogin.setAttribute('aria-selected', String(!isReg));
+        tabRegister.setAttribute('aria-selected', String(isReg));
+        titleEl.textContent = isReg ? 'ثبت‌نام مربی با کد مخصوص' : 'ورود مربی';
+        showErr('');
+      }
+
+      tabLogin.addEventListener('click', function () { setMode('login'); });
+      tabRegister.addEventListener('click', function () { setMode('register'); });
+
+      var inviteParam = params.get('invite');
+      if (inviteParam) {
+        setMode('register');
+        document.getElementById('regInviteCode').value = inviteParam.trim();
+      }
+      var err = params.get('error');
+      if (err) showErr(err);
+
+      registerForm.addEventListener('submit', async function (event) {
+        event.preventDefault();
+        showErr('');
+        var btn = document.getElementById('coachRegisterBtn');
+        btn.disabled = true;
+        try {
+          var payload = Object.fromEntries(new FormData(registerForm));
+          var res = await fetch('api/register-coach', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify(payload)
+          });
+          var data = await res.json().catch(function () { return {}; });
+          if (!res.ok || data.ok === false) {
+            throw new Error(data.error || 'ثبت‌نام انجام نشد');
+          }
+          location.href = (data.redirect || 'dashboard').replace(/^\/+/, '');
+        } catch (e) {
+          showErr(e.message || 'خطا در ثبت‌نام');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
       UI.loadConfig().then(function (cfg) {
         var members = cfg.membersSiteUrl || UI.peerUrl(cfg.memberPort);
         ['membersLinkNav', 'goMembers', 'goMembersBtn'].forEach(function (id) {

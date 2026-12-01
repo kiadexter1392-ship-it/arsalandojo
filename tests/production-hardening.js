@@ -260,6 +260,94 @@ async function main() {
     assert.ok(csvText.includes('"\'=CMD()"'), 'CSV export must neutralize formula injection');
     const coachServerSrc = fs.readFileSync(path.join(ROOT, 'coach/server.js'), 'utf8');
     assert.ok(coachServerSrc.includes('/^[\\s\\uFEFF]*[=+\\-@]/'), 'coach csvRow must neutralize leading whitespace formula cells');
+
+    // PWA Manifest, Service Worker & Offline Fallback verification (both / and /member/ mount)
+    const rootManifest = await (await fetch(base + '/manifest.json')).json();
+    assert.equal(rootManifest.id, '/');
+    assert.equal(rootManifest.start_url, '/');
+    assert.equal(rootManifest.scope, '/');
+    assert.ok(Array.isArray(rootManifest.shortcuts) && rootManifest.shortcuts.length >= 2);
+    assert.ok(rootManifest.icons.some((i) => i.purpose === 'any') && rootManifest.icons.some((i) => i.purpose === 'maskable'));
+
+    const mountedManifest = await (await fetch(base + '/coach/member/manifest.json')).json();
+    assert.equal(mountedManifest.id, '/member/');
+    assert.equal(mountedManifest.start_url, '/member/');
+    assert.equal(mountedManifest.scope, '/member/');
+    assert.ok(mountedManifest.icons.every((i) => i.src.startsWith('/member/')));
+    assert.ok(mountedManifest.shortcuts.every((s) => s.url.startsWith('/member/')));
+
+    const swText = await (await fetch(base + '/sw.js')).text();
+    assert.ok(swText.includes('offline.html') && swText.includes('PUBLIC_API_PATHS') && swText.includes('CLEAR_AUTH_CACHES'));
+    const offlinePageRes = await fetch(base + '/offline.html');
+    assert.equal(offlinePageRes.status, 200);
+    assert.match(await offlinePageRes.text(), /اتصال اینترنت برقرار نیست/);
+    assert.equal((await fetch(base + '/coach/member/offline.html')).status, 200);
+
+    const homePageHtml = await (await fetch(base + '/')).text();
+    assert.ok(homePageHtml.includes("/sw.js"), 'landing index.html must register service worker');
+
+    // Verify all precached assets listed in sw.js CORE_ASSETS resolve with 200 OK
+    const coreMatch = swText.match(/const CORE_ASSETS = \[([\s\S]*?)\]\.map/);
+    assert.ok(coreMatch, 'CORE_ASSETS array present in sw.js');
+    const coreEntries = [...coreMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    assert.ok(coreEntries.length >= 15);
+    for (const rel of coreEntries) {
+      const target = rel === './' ? '/' : '/' + rel;
+      const r = await fetch(base + target);
+      assert.equal(r.status, 200, 'precached asset must return 200: ' + target);
+    }
+
+    // Security regression checks
+    const coachDirect = `http://127.0.0.1:${COACH_PORT}`;
+    const openRedir = await fetch(coachDirect + '/coach//evil.com', { redirect: 'manual' });
+    assert.equal(openRedir.status, 307);
+    assert.equal(openRedir.headers.get('location'), '/evil.com', '/coach//evil.com must normalize to single leading slash');
+
+    const csrfBypassRes = await fetch(base + '/coach/api/members', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        cookie: coachCookie,
+        authorization: 'Bearer spoofed-non-v1',
+        'sec-fetch-site': 'cross-site'
+      },
+      body: JSON.stringify({ full_name: 'CSRF Probe', username: 'csrfprobe1', password: 'password123' })
+    });
+    assert.equal(csrfBypassRes.status, 403, 'Bearer/x-api-key must not bypass CSRF on cookie-authenticated /api/* routes');
+
+    const badColorRes = await fetch(base + '/coach/api/members', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: coachCookie },
+      body: JSON.stringify({
+        full_name: 'CSS Probe',
+        username: 'cssprobe1',
+        password: 'password123',
+        avatar_color: '#000;background:url(https://evil.example)'
+      })
+    });
+    assert.equal(badColorRes.status, 400, 'non-hex avatar_color CSS injection must be rejected with 400');
+
+    const badYearRes = await fetch(base + '/coach/api/export/progress?year=Infinity', {
+      headers: { cookie: coachCookie }
+    });
+    assert.equal(badYearRes.status, 400, 'non-integer year must return 400');
+
+    const badStorageTokenRes = await fetch(`http://127.0.0.1:${STORAGE_PORT}/s/%E0%A4%A`);
+    assert.equal(badStorageTokenRes.status, 400, 'malformed percent-encoding in storage token must return 400 cleanly');
+
+    const keyCreateRes = await fetch(base + '/coach/api/api-keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: coachCookie },
+      body: JSON.stringify({ name: 'Audit Key', permissions: 'read' })
+    });
+    assert.equal(keyCreateRes.status, 200);
+    const createdKey = (await keyCreateRes.json()).key.key;
+    assert.ok(createdKey.startsWith('arslan_'));
+    const v1Res = await fetch(base + '/v1/stats', { headers: { 'x-api-key': createdKey } });
+    assert.equal(v1Res.status, 200, 'hashed API key must authenticate /v1/stats');
+    const keyListRes = await fetch(base + '/coach/api/api-keys', { headers: { cookie: coachCookie } });
+    const keyList = await keyListRes.json();
+    assert.equal(keyList.keys.some((k) => k.key === createdKey), false, 'API key listing must mask raw key');
   } finally {
     await stopGateway(gw.proc);
   }

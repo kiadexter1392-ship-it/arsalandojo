@@ -34,7 +34,8 @@ async function port() {
       'tok-unverified': { aud: CLIENT_ID, email: 'unverified@gmail.com', email_verified: 'false', exp: futureExp },
       'tok-expired': { aud: CLIENT_ID, email: 'expired@gmail.com', email_verified: 'true', exp: pastExp },
       'tok-coach': { aud: CLIENT_ID, email: 'coach@arslandojo.ir', email_verified: 'true', name: 'مربی', exp: futureExp },
-      'tok-inactive': { aud: CLIENT_ID, email: 'inactive@gmail.com', email_verified: 'true', exp: futureExp }
+      'tok-inactive': { aud: CLIENT_ID, email: 'inactive@gmail.com', email_verified: 'true', exp: futureExp },
+      'tok-wrong-iss': { iss: 'https://evil.example', aud: CLIENT_ID, email: 'kia.linked@gmail.com', email_verified: 'true', exp: futureExp }
     };
     const payload = map[token];
     if (!payload) {
@@ -144,6 +145,7 @@ async function port() {
 
     // 4. Negative security checks
     assert.equal((await api('/api/auth/google', { idToken: 'tok-wrong-aud' })).status, 401);
+    assert.equal((await api('/api/auth/google', { idToken: 'tok-wrong-iss' })).status, 401);
     assert.equal((await api('/api/auth/google', { idToken: 'tok-unverified' })).status, 401);
     assert.equal((await api('/api/auth/google', { idToken: 'tok-expired' })).status, 401);
     assert.equal((await api('/api/auth/google', { idToken: 'tok-invalid' })).status, 401);

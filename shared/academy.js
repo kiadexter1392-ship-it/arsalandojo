@@ -1,11 +1,12 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const db = require('./db');
 const authSession = require('./auth-session');
 const schema = require('./academy-schema');
 const { todayJalali, enNum } = require('./jalali');
-const { rateLimit, getClientIp, parseId } = require('./server');
+const { rateLimit, sanitize, getClientIp, parseId, isValidHostHeader } = require('./server');
 const SPORTS = ['کاراته','کراسفیت','بوکس','ژیمناستیک','موی تای'];
 // Administrative operations never appear in student/coach services, even read-only.
 const ADMIN_ONLY = new Set(['attendance','meetings','discounts']);
@@ -32,9 +33,112 @@ function init() {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT, PRIMARY KEY(record_id,user_id));
     CREATE TABLE IF NOT EXISTS academy_audit (id INTEGER PRIMARY KEY, actor_id INTEGER REFERENCES users(id),
       action TEXT NOT NULL, record_id INTEGER, kind TEXT, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS coach_invites (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code_hash TEXT NOT NULL UNIQUE,
+      code_prefix TEXT NOT NULL,
+      label TEXT,
+      discipline TEXT,
+      created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      used_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      revoked_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_coach_invites_hash ON coach_invites(code_hash);
   `);
 }
 init();
+
+function hashInviteCode(code) {
+  return crypto.createHash('sha256').update(String(code || '').trim().toUpperCase()).digest('hex');
+}
+
+function inviteStatus(row, nowIso = db.now()) {
+  if (row.used_at) return 'استفاده‌شده';
+  if (row.revoked_at) return 'لغوشده';
+  if (row.expires_at <= nowIso) return 'منقضی';
+  return 'فعال';
+}
+
+function ensureBootstrapAdmin() {
+  const username = String(process.env.ADMIN_USERNAME || '').trim();
+  const password = process.env.ADMIN_PASSWORD;
+  const full_name = sanitize(String(process.env.ADMIN_NAME || 'مدیریت باشگاه').trim(), 120) || 'مدیریت باشگاه';
+  if (!username || typeof password !== 'string' || !password) return null;
+  if (!/^[-a-zA-Z0-9._]{3,30}$/.test(username) || password.length < 8 || password.length > 512) return null;
+  return transaction(() => {
+    const existing = db.findByUsername(username);
+    if (!existing) {
+      const user = db.createUser({ username, password, full_name }, 'coach');
+      db.run('INSERT OR IGNORE INTO academy_admins(user_id) VALUES (?)', user.id);
+      db.logActivity(user.id, user.full_name, 'ایجاد حساب مدیریت از پیکربندی سرور', username);
+      return user;
+    }
+    const isAdmin = !!db.get('SELECT user_id FROM academy_admins WHERE user_id=?', existing.id);
+    if (isAdmin && process.env.ADMIN_SYNC_PASSWORD === '1' && !db.verifyPassword(password, existing.password_hash, existing.password_salt)) {
+      db.setPassword(existing.id, password);
+      db.logActivity(existing.id, existing.full_name, 'همگام‌سازی رمز مدیریت از پیکربندی سرور', username);
+    }
+    return existing;
+  });
+}
+
+function registerCoachWithInvite(rawCode, payload) {
+  const code = String(rawCode || '').trim().toUpperCase();
+  if (code.length < 6 || code.length > 64 || !/^[A-Z0-9_-]+$/.test(code)) {
+    fail('کد مخصوص مربی معتبر نیست');
+  }
+  const b = payload && typeof payload === 'object' ? payload : {};
+  const full_name = sanitize(String(b.full_name || '').trim(), 120);
+  const username = String(b.username || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 30);
+  const password = b.password;
+  if (full_name.length < 3) fail('نام و نام خانوادگی کامل را وارد کنید');
+  if (!/^[a-zA-Z0-9._-]{3,20}$/.test(username)) fail('نام کاربری باید انگلیسی، بدون فاصله و بین ۳ تا ۲۰ حرف باشد');
+  if (typeof password !== 'string' || password.length < 6 || password.length > 512) fail('رمز عبور باید بین ۶ تا ۵۱۲ کاراکتر باشد');
+  if (b.password2 !== undefined && password !== b.password2) fail('تکرار رمز عبور مطابقت ندارد');
+  const phone = b.phone ? sanitize(String(b.phone).trim(), 20) : null;
+  if (phone && !/^[+0-9\s-]{7,20}$/.test(phone)) fail('شماره تماس معتبر نیست');
+  const style = b.style ? sanitize(String(b.style).trim(), 60) : null;
+
+  return transaction(() => {
+    const ts = db.now();
+    const invite = db.get('SELECT * FROM coach_invites WHERE code_hash = ?', hashInviteCode(code));
+    if (!invite) fail('کد مخصوص مربی معتبر نیست', 401);
+    if (invite.revoked_at) fail('این کد دعوت لغو شده است', 403);
+    if (invite.used_at) fail('این کد دعوت قبلاً استفاده شده است', 409);
+    if (invite.expires_at <= ts) fail('مهلت اعتبار این کد به پایان رسیده است', 400);
+    if (db.findByUsername(username)) fail('این نام کاربری قبلاً ثبت شده است', 409);
+
+    let discipline = invite.discipline || (b.discipline ? sanitize(String(b.discipline).trim(), 60) : null);
+    if (discipline && !SPORTS.includes(discipline)) fail('رشته ورزشی معتبر نیست');
+    if (invite.discipline && b.discipline && String(b.discipline).trim() && String(b.discipline).trim() !== invite.discipline) {
+      fail(`این کد فقط برای رشتهٔ ${invite.discipline} صادر شده است`);
+    }
+
+    const claim = db.run(
+      'UPDATE coach_invites SET used_at = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?',
+      ts, invite.id, ts
+    );
+    if (!claim || Number(claim.changes) !== 1) fail('این کد دعوت قبلاً استفاده شده است', 409);
+
+    const user = db.createUser({
+      full_name,
+      username,
+      password,
+      phone,
+      discipline: discipline || null,
+      style: style || discipline || null,
+      join_date: ts.slice(0, 10)
+    }, 'coach');
+
+    db.run('UPDATE coach_invites SET used_by = ? WHERE id = ?', user.id, invite.id);
+    db.logActivity(user.id, user.full_name, 'ثبت‌نام مربی با کد مخصوص', invite.code_prefix);
+    db.run('INSERT INTO academy_audit(actor_id,action,record_id,kind,created_at) VALUES (?,?,?,?,?)', user.id, 'coach_register_invite', invite.id, 'coach_invites', ts);
+    return user;
+  });
+}
 function record(id, kind) {
   if (!Number.isSafeInteger(Number(id)) || Number(id)<1) fail('شناسه نامعتبر است');
   const row = db.get('SELECT * FROM academy_records WHERE id=?', Number(id));
@@ -47,13 +151,13 @@ function records(kind, userId) {
 }
 function staff(role) { return role === 'coach' || role === 'admin'; }
 function canRead(kind, role) {
-  if (!schema[kind]) return false;
+  if (!Object.hasOwn(schema, kind)) return false;
   if (role === 'admin') return true;
   if (ADMIN_ONLY.has(kind)) return false;
   return (role === 'coach' && !['nutrition','orders','invoices'].includes(kind)) || role === 'member';
 }
 function visible(kind, actor, role) {
-  if (!schema[kind] || !canRead(kind, role)) fail('دسترسی مجاز نیست', 403);
+  if (!Object.hasOwn(schema, kind) || !canRead(kind, role)) fail('دسترسی مجاز نیست', 403);
   if (role === 'coach' && kind === 'evaluations') {
     const own = records(kind).filter(r => r.data.coach_id === actor.id);
     const groups = new Map();
@@ -83,7 +187,7 @@ function visible(kind, actor, role) {
   });
 }
 function validate(kind, raw, actor, role) {
-  const def = schema[kind];
+  const def = Object.hasOwn(schema, kind) ? schema[kind] : null;
   if (!def || !def.write.includes(role)) fail('اجازهٔ ثبت این بخش را ندارید', 403);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('فرم نامعتبر است');
   const data = {}, people = new Set(), links = new Set();
@@ -479,14 +583,32 @@ function mount(app, options) {
     return user;
   }
   function mutating(ctx) {
-    const origin = ctx.req.headers.origin;
-    let originHost = null;
-    if (origin) {
-      try { originHost = new URL(origin).host.toLowerCase(); } catch { fail('درخواست امن معتبر نیست', 403); }
-    }
+    const secFetchSite = String(ctx.req.headers['sec-fetch-site'] || '').toLowerCase();
+    if (secFetchSite === 'cross-site' || ctx.req.headers['x-academy-request'] !== '1') fail('درخواست امن معتبر نیست', 403);
     const forwardedHost = String(ctx.req.headers['x-forwarded-host'] || '').split(',')[0].trim();
-    const expectedHost = String(ctx.req.headers['x-dojo-origin-host'] || forwardedHost || ctx.req.headers.host || '').toLowerCase();
-    if (ctx.req.headers['x-academy-request'] !== '1' || (originHost && originHost !== expectedHost)) fail('درخواست امن معتبر نیست', 403);
+    const originHostHdr = String(ctx.req.headers['x-dojo-origin-host'] || '').trim();
+    const rawHostHdr = String(ctx.req.headers.host || '').trim();
+    if ((forwardedHost && !isValidHostHeader(forwardedHost)) ||
+        (originHostHdr && !isValidHostHeader(originHostHdr)) ||
+        (rawHostHdr && !isValidHostHeader(rawHostHdr))) {
+      fail('درخواست امن معتبر نیست', 403);
+    }
+    const expectedHost = (originHostHdr || forwardedHost || rawHostHdr).toLowerCase();
+    if (!expectedHost) fail('درخواست امن معتبر نیست', 403);
+    const origin = ctx.req.headers.origin;
+    if (origin) {
+      if (origin === 'null') fail('درخواست امن معتبر نیست', 403);
+      try {
+        if (new URL(origin).host.toLowerCase() !== expectedHost) fail('درخواست امن معتبر نیست', 403);
+      } catch { fail('درخواست امن معتبر نیست', 403); }
+      return;
+    }
+    const referer = ctx.req.headers.referer;
+    if (referer) {
+      try {
+        if (new URL(referer).host.toLowerCase() !== expectedHost) fail('درخواست امن معتبر نیست', 403);
+      } catch { fail('درخواست امن معتبر نیست', 403); }
+    }
   }
   const pagePath = admin ? '/admin' : '/academy';
   function page(ctx) {
@@ -538,7 +660,8 @@ function mount(app, options) {
   app.delete(base+'/records/:kind/:id',ctx => {
     mutating(ctx); const u=auth(ctx), kind=ctx.params.kind, role=roleFor(), rid=parseId(ctx.params.id);
     if (!rid) fail('شناسه نامعتبر است');
-    if (!schema[kind] || !schema[kind].write.includes(role) || !staff(role)) fail('حذف مجاز نیست',403);
+    const def = Object.hasOwn(schema, kind) ? schema[kind] : null;
+    if (!def || !def.write.includes(role) || !staff(role)) fail('حذف مجاز نیست',403);
     if (kind==='monthly_scores') {
       if (!db.get('SELECT id FROM progress WHERE id=?',rid)) fail('نتیجه پیدا نشد',404);
       transaction(()=>{db.deleteProgress(rid);db.run('INSERT INTO academy_audit(actor_id,action,record_id,kind,created_at) VALUES (?,?,?,?,?)',u.id,'delete',rid,kind,db.now());});
@@ -574,7 +697,7 @@ function mount(app, options) {
     });
     app.post(base+'/users',ctx=>{
       mutating(ctx);const actor=auth(ctx),b=ctx.body;
-      if(!['member','coach'].includes(b.role)||!/^[-a-zA-Z0-9._]{3,30}$/.test(b.username||'')||String(b.password||'').length<12||String(b.full_name||'').trim().length<3) fail('نام، نقش، نام کاربری و رمز حداقل ۱۲ کاراکتری لازم است');
+      if(!['member','coach'].includes(b.role)||!/^[-a-zA-Z0-9._]{3,30}$/.test(b.username||'')||typeof b.password!=='string'||b.password.length<8||b.password.length>512||typeof b.full_name!=='string'||b.full_name.trim().length<3) fail('نام، نقش، نام کاربری و رمز معتبر (۸ تا ۵۱۲ کاراکتر) لازم است');
       if(db.findByUsername(b.username))fail('نام کاربری تکراری است',409);
       if(b.discipline&&!SPORTS.includes(b.discipline)) fail('رشته نامعتبر');
       if(b.phone&&!/^[+0-9 -]{7,20}$/.test(b.phone)) fail('تلفن معتبر نیست');
@@ -590,11 +713,68 @@ function mount(app, options) {
       if(b.discipline&&!SPORTS.includes(b.discipline))fail('رشته نامعتبر');
       if(b.phone&&!/^[+0-9 -]{7,20}$/.test(b.phone))fail('تلفن معتبر نیست');
       if(typeof b.active!=='boolean')fail('وضعیت حساب معتبر نیست');
-      if(b.password&&String(b.password).length<12)fail('رمز جدید حداقل ۱۲ کاراکتر باشد');
+      if(b.password!==undefined&&b.password!==null&&b.password!==''&&(typeof b.password!=='string'||b.password.length<8||b.password.length>512))fail('رمز جدید باید بین ۸ تا ۵۱۲ کاراکتر باشد');
       for(const key of ['age','weight_kg','height_cm'])if(b[key]!==''&&b[key]!==undefined&&b[key]!==null&&(!Number.isFinite(Number(b[key]))||Number(b[key])<0||Number(b[key])>400))fail('مقدار بدنی معتبر نیست');
       const patch={};for(const key of ['full_name','phone','discipline','gender','birth_date','blood_group','age','weight_kg','height_cm','belt','notes','active'])if(b[key]!==undefined)patch[key]=b[key];
       transaction(()=>{db.updateUser(user.id,patch);if(b.password)db.setPassword(user.id,b.password);db.logActivity(actor.id,actor.full_name,'ویرایش حساب توسط مدیر',user.username);});
       ctx.json({ok:true,user:db.publicUser(db.findById(user.id))});
+    });
+    app.get(base+'/coach-invites',ctx=>{
+      auth(ctx);
+      const nowIso=db.now();
+      const invites=db.all(`
+        SELECT ci.id,ci.code_prefix,ci.label,ci.discipline,ci.created_at,ci.expires_at,ci.used_at,ci.revoked_at,
+               creator.full_name AS created_by_name,
+               used.full_name AS used_by_name,used.username AS used_by_username
+        FROM coach_invites ci
+        LEFT JOIN users creator ON creator.id=ci.created_by
+        LEFT JOIN users used ON used.id=ci.used_by
+        ORDER BY ci.id DESC LIMIT 100
+      `).map(r=>({ ...r, status:inviteStatus(r,nowIso) }));
+      const coaches=db.all(`SELECT * FROM users WHERE role='coach' AND id NOT IN (SELECT user_id FROM academy_admins) ORDER BY id DESC`).map(db.publicUser);
+      ctx.json({ok:true,invites,coaches});
+    });
+    app.post(base+'/coach-invites',ctx=>{
+      mutating(ctx); const actor=auth(ctx), b=ctx.body||{};
+      const label=b.label?sanitize(String(b.label).trim(),120):null;
+      const discipline=b.discipline?String(b.discipline).trim():null;
+      if(discipline && !SPORTS.includes(discipline)) fail('رشته نامعتبر است');
+      const days=b.expires_days===undefined||b.expires_days===''?7:Number(enNum(String(b.expires_days)));
+      if(!Number.isInteger(days)||days<1||days>90) fail('مدت اعتبار کد باید بین ۱ تا ۹۰ روز باشد');
+      let code;
+      if(b.custom_code!==undefined&&b.custom_code!==null&&String(b.custom_code).trim()!==''){
+        code=String(b.custom_code).trim().toUpperCase();
+        if(!/^[A-Z0-9_-]{6,32}$/.test(code)) fail('کد دلخواه باید بین ۶ تا ۳۲ کاراکتر انگلیسی، عدد، - یا _ باشد');
+      } else {
+        const hex=crypto.randomBytes(6).toString('hex').toUpperCase();
+        code=`COACH-${hex.slice(0,4)}-${hex.slice(4,8)}-${hex.slice(8,12)}`;
+      }
+      const codeHash=hashInviteCode(code);
+      if(db.get('SELECT id FROM coach_invites WHERE code_hash=?',codeHash)) fail('این کد قبلاً ثبت شده است؛ کد دیگری انتخاب کنید',409);
+      const codePrefix=code.slice(0,Math.min(10,Math.max(4,code.length-3)))+'-****';
+      const ts=db.now();
+      const expiresAt=new Date(Date.now()+days*86400*1000).toISOString();
+      const id=transaction(()=>{
+        const ins=db.run('INSERT INTO coach_invites(code_hash,code_prefix,label,discipline,created_by,created_at,expires_at) VALUES (?,?,?,?,?,?,?)',codeHash,codePrefix,label,discipline,actor.id,ts,expiresAt);
+        const recId=Number(ins.lastInsertRowid);
+        db.run('INSERT INTO academy_audit(actor_id,action,record_id,kind,created_at) VALUES (?,?,?,?,?)',actor.id,'create_coach_invite',recId,'coach_invites',ts);
+        db.logActivity(actor.id,actor.full_name,'ساخت کد مخصوص دعوت مربی',codePrefix);
+        return recId;
+      });
+      ctx.json({ok:true,code,invite:{id,code_prefix:codePrefix,label,discipline,created_at:ts,expires_at:expiresAt,used_at:null,revoked_at:null,status:'فعال'}},201);
+    });
+    app.post(base+'/coach-invites/:id/revoke',ctx=>{
+      mutating(ctx); const actor=auth(ctx), id=parseId(ctx.params.id);
+      if(!id) fail('شناسه نامعتبر است');
+      transaction(()=>{
+        const row=db.get('SELECT * FROM coach_invites WHERE id=?',id);
+        if(!row) fail('کد دعوت پیدا نشد',404);
+        if(row.used_at||row.revoked_at) fail('این کد دیگر قابل لغو نیست',409);
+        const ts=db.now();
+        db.run('UPDATE coach_invites SET revoked_at=? WHERE id=?',ts,id);
+        db.run('INSERT INTO academy_audit(actor_id,action,record_id,kind,created_at) VALUES (?,?,?,?,?)',actor.id,'revoke_coach_invite',id,'coach_invites',ts);
+      });
+      ctx.json({ok:true});
     });
     app.post(base+'/orders/:id/status',ctx=>{
       mutating(ctx); const u=auth(ctx), oid=parseId(ctx.params.id);
@@ -612,4 +792,4 @@ function mount(app, options) {
     app.get(base+'/audit',ctx=>{auth(ctx);ctx.json({ok:true,rows:db.all('SELECT * FROM academy_audit ORDER BY id DESC LIMIT 200')});});
   }
 }
-module.exports={mount,init,save,records,record,adminUser,transaction};
+module.exports={mount,init,save,records,record,adminUser,transaction,ensureBootstrapAdmin,registerCoachWithInvite};

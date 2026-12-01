@@ -49,6 +49,27 @@ function parseCookies(req) {
   return out;
 }
 
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function stripUnsafeKeys(val, depth = 0) {
+  if (depth > 24) {
+    throw Object.assign(new Error('ساختار داده بیش از حد عمیق است'), { status: 400 });
+  }
+  if (val === null || val === undefined || typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.map((item) => stripUnsafeKeys(item, depth + 1));
+  const out = {};
+  for (const key of Object.keys(val)) {
+    if (UNSAFE_OBJECT_KEYS.has(key)) continue;
+    Object.defineProperty(out, key, {
+      value: stripUnsafeKeys(val[key], depth + 1),
+      enumerable: true,
+      writable: true,
+      configurable: true
+    });
+  }
+  return out;
+}
+
 function readBody(req, limit = 4 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
@@ -66,17 +87,22 @@ function readBody(req, limit = 4 * 1024 * 1024) {
       const raw = Buffer.concat(chunks).toString('utf8');
       if (!raw) return resolve({});
       const type = String(req.headers['content-type'] || '');
-      if (type.includes('application/json')) {
-        try {
+      try {
+        if (type.includes('application/json')) {
           const parsed = JSON.parse(raw);
-          resolve(parsed && typeof parsed === 'object' ? parsed : {});
-        } catch {
-          reject(Object.assign(new Error('JSON نامعتبر'), { status: 400 }));
+          resolve(parsed && typeof parsed === 'object' ? stripUnsafeKeys(parsed) : {});
+        } else if (type.includes('application/x-www-form-urlencoded')) {
+          resolve(stripUnsafeKeys(Object.fromEntries(new URLSearchParams(raw))));
+        } else {
+          try {
+            const parsed = JSON.parse(raw);
+            resolve(parsed && typeof parsed === 'object' ? stripUnsafeKeys(parsed) : { raw });
+          } catch {
+            resolve({ raw });
+          }
         }
-      } else if (type.includes('application/x-www-form-urlencoded')) {
-        resolve(Object.fromEntries(new URLSearchParams(raw)));
-      } else {
-        try { resolve(JSON.parse(raw)); } catch { resolve({ raw }); }
+      } catch (err) {
+        reject(Object.assign(new Error(err && err.status === 400 ? err.message : 'JSON نامعتبر'), { status: 400 }));
       }
     });
     req.on('error', reject);
@@ -131,7 +157,7 @@ function buildSecurityHeaders() {
   return {
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'SAMEORIGIN',
-    'X-XSS-Protection': '1; mode=block',
+    'X-XSS-Protection': '0',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
     'Content-Security-Policy': `default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' data: blob: https:${storageSrc}; frame-src 'self' https://accounts.google.com/gsi/; connect-src 'self' https://accounts.google.com/gsi/${storageSrc}; object-src 'none'; base-uri 'self'; form-action 'self';`,
@@ -293,17 +319,33 @@ function stripUntrustedProxyHeadersIfNeeded(req) {
   }
 }
 
+function isValidHostHeader(host) {
+  if (typeof host !== 'string') return false;
+  const trimmed = host.trim();
+  if (!trimmed || trimmed.length > 253) return false;
+  if (trimmed.includes('..') || trimmed.startsWith('.') || trimmed.endsWith('.')) return false;
+  return /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(trimmed);
+}
+
 function verifySameOrigin(ctx) {
   const req = ctx.req;
-  // Requests carrying explicit API key headers are non-cookie programmatic API calls
-  if (req.headers['x-api-key'] || String(req.headers['authorization'] || '').startsWith('Bearer ')) {
-    return true;
-  }
   const secFetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
   if (secFetchSite === 'cross-site') return false;
 
+  const isV1Api = String(req.url || '').startsWith('/v1/');
+  const hasApiCred = Boolean(req.headers['x-api-key'] || String(req.headers['authorization'] || '').startsWith('Bearer '));
+  // Only non-cookie programmatic /v1/ API calls may omit Origin/Referer
+  if (isV1Api && hasApiCred && !req.headers.cookie) {
+    return true;
+  }
+
   const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
-  const expectedHost = String(req.headers['x-dojo-origin-host'] || forwardedHost || req.headers.host || '').toLowerCase();
+  const originHostHdr = String(req.headers['x-dojo-origin-host'] || '').trim();
+  const rawHostHdr = String(req.headers.host || '').trim();
+  if (forwardedHost && !isValidHostHeader(forwardedHost)) return false;
+  if (originHostHdr && !isValidHostHeader(originHostHdr)) return false;
+  if (rawHostHdr && !isValidHostHeader(rawHostHdr)) return false;
+  const expectedHost = (originHostHdr || forwardedHost || rawHostHdr).toLowerCase();
   if (!expectedHost) return false;
 
   const origin = req.headers.origin;
@@ -362,6 +404,10 @@ function createServer(options = {}) {
     // Mount proxies must receive the untouched request stream, before parsing POST bodies.
     if (options.onRequest && options.onRequest(req, res)) return;
 
+    if (req.headers.host && !isValidHostHeader(String(req.headers.host))) {
+      return json(res, { ok: false, error: 'سرآیند میزبان نامعتبر است' }, 400);
+    }
+
     let url;
     try {
       url = new URL(req.url, 'http://' + (req.headers.host || 'localhost'));
@@ -400,7 +446,7 @@ function createServer(options = {}) {
       res,
       method,
       path: pathname,
-      query: Object.fromEntries(url.searchParams.entries()),
+      query: stripUnsafeKeys(Object.fromEntries(url.searchParams.entries())),
       url,
       body,
       cookies: cookieJar,
@@ -431,8 +477,10 @@ function createServer(options = {}) {
         }, buf, method === 'HEAD');
       },
       redirect(to, status = 302) {
+        let safeTo = String(to || '/').replace(/[\r\n]/g, '');
+        if (safeTo.startsWith('//')) safeTo = '/' + safeTo.replace(/^\/+/, '');
         if (setCookies.length) res.setHeader('Set-Cookie', setCookies);
-        res.writeHead(status, { Location: to, 'Cache-Control': 'no-store', ...SECURITY_HEADERS });
+        res.writeHead(status, { Location: safeTo, 'Cache-Control': 'no-store', ...SECURITY_HEADERS });
         res.end();
       },
       file(filePath, status) {
@@ -451,7 +499,7 @@ function createServer(options = {}) {
           return res.end();
         }
         if (setCookies.length) res.setHeader('Set-Cookie', setCookies);
-        const disp = actual === 'application/pdf' ? 'attachment' : 'inline';
+        const disp = actual === 'application/pdf' ? 'attachment; filename="document.pdf"' : 'inline';
         res.writeHead(status, {
           'Content-Type': actual,
           'Content-Length': buffer.length,
@@ -485,7 +533,7 @@ function createServer(options = {}) {
     }
 
     const matchMethod = method === 'HEAD' ? 'GET' : method;
-    const list = routes[matchMethod] || [];
+    const list = Object.hasOwn(routes, matchMethod) ? routes[matchMethod] : [];
     for (const route of list) {
       const params = matchRoute(route.pattern, pathname);
       if (!params) continue;
@@ -495,7 +543,8 @@ function createServer(options = {}) {
       } catch (err) {
         const status = err.status || 500;
         if (status >= 500) logger.error(`[${name}] ${method} ${pathname}`, err);
-        if (!res.writableEnded) json(res, { ok: false, error: err.message || 'خطای داخلی سرور' }, status, setCookies, req);
+        const safeMessage = status >= 500 ? 'خطای داخلی سرور' : (err.message || 'خطای درخواست');
+        if (!res.writableEnded) json(res, { ok: false, error: safeMessage }, status, setCookies, req);
       }
       return;
     }
@@ -503,16 +552,26 @@ function createServer(options = {}) {
     // فایل‌های استاتیک
     if (method === 'GET' || method === 'HEAD') {
       const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-      if (!SAFE_FILE.test(rel) || rel.includes('..')) {
+      if (!SAFE_FILE.test(rel) || rel.includes('..') || rel.includes(';')) {
         return json(res, { ok: false, error: 'مسیر نامعتبر' }, 400, [], req);
       }
+      const segments = rel.split('/').filter(Boolean);
+      const blockedExt = /\.(?:map|bak|old|orig|sql|db|db-wal|db-shm|sqlite|log|swp|tmp|env)$/i;
+      if (segments.some((s) => s.startsWith('.')) || blockedExt.test(rel)) {
+        return json(res, { ok: false, error: 'پیدا نشد' }, 404, setCookies, req);
+      }
       for (const dir of publicDirs) {
-        const resolvedDir = path.resolve(dir);
+        let resolvedDir;
+        try { resolvedDir = fs.realpathSync(path.resolve(dir)); } catch { continue; }
         const candidate = path.resolve(resolvedDir, rel);
-        if ((candidate === resolvedDir || candidate.startsWith(resolvedDir + path.sep)) &&
-            fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-          if (setCookies.length) res.setHeader('Set-Cookie', setCookies);
-          return sendFile(res, candidate, 200, req);
+        if ((candidate === resolvedDir || candidate.startsWith(resolvedDir + path.sep)) && fs.existsSync(candidate)) {
+          let realCandidate;
+          try { realCandidate = fs.realpathSync(candidate); } catch { continue; }
+          if ((realCandidate === resolvedDir || realCandidate.startsWith(resolvedDir + path.sep)) &&
+              fs.statSync(realCandidate).isFile()) {
+            if (setCookies.length) res.setHeader('Set-Cookie', setCookies);
+            return sendFile(res, realCandidate, 200, req);
+          }
         }
       }
     }
@@ -559,6 +618,8 @@ module.exports = {
   MIME,
   rateLimit,
   sanitize,
+  stripUnsafeKeys,
+  isValidHostHeader,
   getClientIp,
   parseId,
   verifySameOrigin

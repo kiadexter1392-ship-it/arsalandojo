@@ -69,78 +69,98 @@ function readRawBody(req, limit = 3 * 1024 * 1024) {
 
 function createStorageHttpServer() {
   return http.createServer(async (req, res) => {
-    let url;
     try {
-      url = new URL(req.url, 'http://localhost');
-    } catch {
-      return sendJson(res, 400, { ok: false, error: 'نشانی نامعتبر' });
-    }
-    const method = (req.method || 'GET').toUpperCase();
+      let url;
+      try {
+        url = new URL(req.url, 'http://localhost');
+      } catch {
+        return sendJson(res, 400, { ok: false, error: 'نشانی نامعتبر' });
+      }
+      const method = (req.method || 'GET').toUpperCase();
 
-    if (method === 'GET' && (url.pathname === '/healthz' || url.pathname === '/health')) {
-      const stats = storage.storageStats();
-      return sendJson(res, 200, { ok: true, status: 'healthy', service: 'storage', files: stats.files, bytes: stats.bytes });
-    }
+      if (method === 'GET' && (url.pathname === '/healthz' || url.pathname === '/health')) {
+        const stats = storage.storageStats();
+        return sendJson(res, 200, { ok: true, status: 'healthy', service: 'storage', files: stats.files, bytes: stats.bytes });
+      }
 
-    if (method === 'OPTIONS' && url.pathname.startsWith('/s/')) {
-      res.writeHead(204, { ...SIGNED_MEDIA_HEADERS, 'Access-Control-Max-Age': '600' });
-      return res.end();
-    }
-
-    // Public/Cross-Origin read ONLY via cryptographic expiring HMAC token
-    if ((method === 'GET' || method === 'HEAD') && url.pathname.startsWith('/s/')) {
-      const token = decodeURIComponent(url.pathname.slice(3));
-      const verified = storage.verifyAccessToken(token);
-      if (!verified) return sendJson(res, 403, { ok: false, error: 'لینک فایل نامعتبر یا منقضی است' });
-      const obj = storage.getObject(verified.key);
-      if (!obj) return sendJson(res, 404, { ok: false, error: 'فایل پیدا نشد' });
-
-      if (req.headers['if-none-match'] === obj.etag) {
-        res.writeHead(304, { ETag: obj.etag, 'Cache-Control': 'private, max-age=120', ...SIGNED_MEDIA_HEADERS });
+      if (method === 'OPTIONS' && url.pathname.startsWith('/s/')) {
+        res.writeHead(204, { ...SIGNED_MEDIA_HEADERS, 'Access-Control-Max-Age': '600' });
         return res.end();
       }
-      const disp = obj.mime === 'application/pdf' ? 'attachment' : 'inline';
-      res.writeHead(200, {
-        'Content-Type': obj.mime,
-        'Content-Length': obj.size,
-        'Content-Disposition': disp,
-        ETag: obj.etag,
-        'Cache-Control': 'private, max-age=120',
-        ...SIGNED_MEDIA_HEADERS
-      });
-      return method === 'HEAD' ? res.end() : res.end(obj.buffer);
-    }
 
-    // Internal authenticated management routes
-    if (url.pathname.startsWith('/internal/')) {
-      const auth = String(req.headers['x-storage-auth'] || '');
-      if (!timingSafeMatch(auth, AUTH_SECRET)) {
-        return sendJson(res, 401, { ok: false, error: 'Unauthorized storage access' });
-      }
-      if (method === 'GET' && url.pathname === '/internal/stats') {
-        return sendJson(res, 200, { ok: true, ...storage.storageStats() });
-      }
-      if (method === 'POST' && url.pathname === '/internal/objects') {
+      // Public/Cross-Origin read ONLY via cryptographic expiring HMAC token
+      if ((method === 'GET' || method === 'HEAD') && url.pathname.startsWith('/s/')) {
+        let token;
         try {
-          const raw = await readRawBody(req);
-          const body = JSON.parse(raw.toString('utf8'));
-          const saved = storage.putDataUrl(body.bucket, body.dataUrl, {
-            allowedMimes: Array.isArray(body.allowedMimes) ? body.allowedMimes : ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'],
-            maxBytes: Number(body.maxBytes) || 2000000
-          });
-          return sendJson(res, 201, { ok: true, object: saved });
-        } catch (err) {
-          return sendJson(res, err.status || 400, { ok: false, error: err.message || 'Invalid object' });
+          token = decodeURIComponent(url.pathname.slice(3));
+        } catch {
+          return sendJson(res, 400, { ok: false, error: 'توکن فایل نامعتبر است' });
+        }
+        const verified = storage.verifyAccessToken(token);
+        if (!verified) return sendJson(res, 403, { ok: false, error: 'لینک فایل نامعتبر یا منقضی است' });
+        const obj = storage.getObject(verified.key);
+        if (!obj) return sendJson(res, 404, { ok: false, error: 'فایل پیدا نشد' });
+
+        if (req.headers['if-none-match'] === obj.etag) {
+          res.writeHead(304, { ETag: obj.etag, 'Cache-Control': 'private, max-age=120', ...SIGNED_MEDIA_HEADERS });
+          return res.end();
+        }
+        const disp = obj.mime === 'application/pdf' ? 'attachment; filename="document.pdf"' : 'inline';
+        res.writeHead(200, {
+          'Content-Type': obj.mime,
+          'Content-Length': obj.size,
+          'Content-Disposition': disp,
+          ETag: obj.etag,
+          'Cache-Control': 'private, max-age=120',
+          ...SIGNED_MEDIA_HEADERS
+        });
+        return method === 'HEAD' ? res.end() : res.end(obj.buffer);
+      }
+
+      // Internal authenticated management routes
+      if (url.pathname.startsWith('/internal/')) {
+        const auth = String(req.headers['x-storage-auth'] || '');
+        if (!timingSafeMatch(auth, AUTH_SECRET)) {
+          return sendJson(res, 401, { ok: false, error: 'Unauthorized storage access' });
+        }
+        if (method === 'GET' && url.pathname === '/internal/stats') {
+          return sendJson(res, 200, { ok: true, ...storage.storageStats() });
+        }
+        if (method === 'POST' && url.pathname === '/internal/objects') {
+          try {
+            const raw = await readRawBody(req);
+            let body;
+            try {
+              body = JSON.parse(raw.toString('utf8'));
+            } catch {
+              return sendJson(res, 400, { ok: false, error: 'داده JSON نامعتبر است' });
+            }
+            const requestedMax = Number(body.maxBytes) || 2000000;
+            const clampedMax = Math.min(Math.max(1024, requestedMax), 2500000);
+            const saved = storage.putDataUrl(body.bucket, body.dataUrl, {
+              allowedMimes: Array.isArray(body.allowedMimes) ? body.allowedMimes : ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'],
+              maxBytes: clampedMax
+            });
+            return sendJson(res, 201, { ok: true, object: saved });
+          } catch (err) {
+            const status = err.status || 400;
+            const errorMsg = status >= 500 ? 'خطای داخلی سرور' : (err.message || 'Invalid object');
+            return sendJson(res, status, { ok: false, error: errorMsg });
+          }
+        }
+        if (method === 'DELETE' && url.pathname === '/internal/objects') {
+          const key = url.searchParams.get('key') || '';
+          const removed = storage.deleteObject(key);
+          return sendJson(res, 200, { ok: true, removed });
         }
       }
-      if (method === 'DELETE' && url.pathname === '/internal/objects') {
-        const key = url.searchParams.get('key') || '';
-        const removed = storage.deleteObject(key);
-        return sendJson(res, 200, { ok: true, removed });
+
+      return sendJson(res, 404, { ok: false, error: 'Not found' });
+    } catch {
+      if (!res.writableEnded) {
+        return sendJson(res, 500, { ok: false, error: 'خطای داخلی سرور' });
       }
     }
-
-    return sendJson(res, 404, { ok: false, error: 'Not found' });
   });
 }
 

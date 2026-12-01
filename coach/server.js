@@ -11,10 +11,17 @@ const { createServer, rateLimit, sanitize, getClientIp, parseId } = require('../
 const db = require('../shared/db');
 const authSession = require('../shared/auth-session');
 const { seedIfEmpty } = require('../shared/seed');
+const academy = require('../shared/academy');
 const { JALALI_MONTHS, todayJalali, formatJalali, faNum } = require('../shared/jalali');
 
 function todayISODate() {
   return new Date().toISOString().slice(0, 10);
+}
+
+function isValidIsoDate(d) {
+  if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+  const ms = Date.parse(d + 'T00:00:00Z');
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === d;
 }
 
 function csvRow(cells) {
@@ -33,6 +40,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const SHARED_PUBLIC = path.join(__dirname, '..', 'shared', 'public');
 
 seedIfEmpty();
+academy.ensureBootstrapAdmin();
 
 const app = createServer({
   name: 'coach-site',
@@ -47,13 +55,14 @@ const app = createServer({
       return true;
     }
     if (url.pathname.startsWith('/member/')) {
-      req.url = req.url.slice('/member'.length);
+      req.url = '/' + req.url.slice('/member'.length).replace(/^\/+/, '');
       proxy(MEMBER_PORT, { prefix: '/member' })(req, res);
       return true;
     }
     // Keep previously saved /coach links working on the dedicated coach domain.
     if (url.pathname === '/coach' || url.pathname.startsWith('/coach/')) {
-      res.writeHead(307, { Location: (url.pathname.slice('/coach'.length) || '/') + url.search });
+      const target = '/' + url.pathname.slice('/coach'.length).replace(/^\/+/, '');
+      res.writeHead(307, { Location: target + url.search });
       res.end();
       return true;
     }
@@ -91,8 +100,62 @@ function numOrNull(v) {
 function clampScore(v) {
   const n = numOrNull(v);
   if (n === null) return null;
-  if (n<0 || n>100) throw Object.assign(new Error('نمره باید بین صفر و صد باشد'),{status:400});
+  if (n < 0 || n > 100) throw Object.assign(new Error('نمره باید بین صفر و صد باشد'), { status: 400 });
   return n;
+}
+
+function parseYearParam(raw, fallback) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1200 || n > 2200) return null;
+  return n;
+}
+
+function pickMemberFields(b) {
+  const patch = {};
+  if (b.full_name !== undefined) patch.full_name = sanitize(String(b.full_name || ''), 120);
+  if (b.phone !== undefined) {
+    const ph = String(b.phone || '').trim();
+    if (ph && !/^[+0-9\s-]{7,20}$/.test(ph)) {
+      throw Object.assign(new Error('شماره موبایل معتبر نیست'), { status: 400 });
+    }
+    patch.phone = ph || null;
+  }
+  if (b.gender !== undefined) patch.gender = b.gender === null ? null : sanitize(String(b.gender), 20);
+  if (b.birth_date !== undefined) patch.birth_date = b.birth_date === null ? null : sanitize(String(b.birth_date), 20);
+  if (b.blood_group !== undefined) patch.blood_group = b.blood_group === null ? null : sanitize(String(b.blood_group), 10);
+  for (const [k, min, max] of [['age', 1, 120], ['weight_kg', 10, 400], ['height_cm', 40, 260]]) {
+    if (b[k] !== undefined) {
+      if (b[k] === '' || b[k] === null) {
+        patch[k] = null;
+      } else {
+        const n = Number(b[k]);
+        if (!Number.isFinite(n) || n < min || n > max) {
+          throw Object.assign(new Error('مقدار عددی مشخصات بدنی معتبر نیست'), { status: 400 });
+        }
+        patch[k] = n;
+      }
+    }
+  }
+  if (b.belt !== undefined) patch.belt = b.belt === null ? null : sanitize(String(b.belt), 40);
+  if (b.discipline !== undefined) patch.discipline = b.discipline === null ? null : sanitize(String(b.discipline), 60);
+  if (b.style !== undefined) patch.style = b.style === null ? null : sanitize(String(b.style), 60);
+  if (b.experience !== undefined) patch.experience = b.experience === null ? null : sanitize(String(b.experience), 160);
+  if (b.notes !== undefined) patch.notes = b.notes === null ? null : sanitize(String(b.notes), 1000);
+  if (b.active !== undefined) patch.active = Boolean(b.active);
+  if (b.email !== undefined) patch.email = b.email;
+  if (b.avatar_color !== undefined) {
+    if (b.avatar_color === null || b.avatar_color === '') {
+      patch.avatar_color = null;
+    } else {
+      const c = String(b.avatar_color).trim();
+      if (!/^#[0-9a-fA-F]{6}$/.test(c)) {
+        throw Object.assign(new Error('کد رنگ آواتار نامعتبر است'), { status: 400 });
+      }
+      patch.avatar_color = c.toLowerCase();
+    }
+  }
+  return patch;
 }
 
 /* ------------------------------ صفحه‌های HTML ----------------------------- */
@@ -195,6 +258,17 @@ app.post('/login', (ctx) => {
   ctx.redirect('/dashboard');
 });
 
+app.post('/api/register-coach', (ctx) => {
+  const ip = getClientIp(ctx.req);
+  if (!rateLimit('coach-reg:' + ip, 12, 600000)) {
+    return bad(ctx, 'تعداد ثبت‌نام بیش از حد — لطفاً ۱۰ دقیقه صبر کنید', 429);
+  }
+  const b = ctx.body || {};
+  const user = academy.registerCoachWithInvite(b.invite_code, b);
+  authSession.signIn(ctx, user.id, SITE, app.cookieName);
+  ctx.json({ ok: true, redirect: '/dashboard', user: db.publicUser(user) }, 201);
+});
+
 app.post('/api/logout', (ctx) => {
   authSession.signOut(ctx, app.cookieName, SITE);
   ctx.json({ ok: true });
@@ -208,11 +282,14 @@ function coachOrApiKey(ctx) {
   const u = coach(ctx);
   if (u) return u;
   /* بعد API key */
+  if (!rateLimit('v1-api:' + getClientIp(ctx.req), 120, 60000)) {
+    return null;
+  }
   const authHeader = ctx.req.headers['authorization'] || '';
-  const apiKey = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : ctx.req.headers['x-api-key'];
+  const apiKey = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ctx.req.headers['x-api-key'];
   if (apiKey) {
     const keyUser = db.apiKeyUser(apiKey);
-    if (keyUser && keyUser.role === 'coach') return keyUser;
+    if (keyUser && keyUser.role === 'coach' && !db.get('SELECT user_id FROM academy_admins WHERE user_id=?', keyUser.id)) return keyUser;
   }
   return null;
 }
@@ -220,18 +297,18 @@ function coachOrApiKey(ctx) {
 app.get('/api/api-keys', (ctx) => {
   const u = coach(ctx);
   if (!u) return ctx.json({ ok: false, error: 'unauthorized' }, 401);
-  ctx.json({ ok: true, keys: db.listApiKeys(u.id).map(k => ({
-    ...k,
-    key: k.key.slice(0, 15) + '...' + k.key.slice(-6) /* فقط بخشی از key نمایش داده بشه */
-  })) });
+  ctx.json({ ok: true, keys: db.listApiKeys(u.id) });
 });
 
 app.post('/api/api-keys', (ctx) => {
   const u = coach(ctx);
   if (!u) return ctx.json({ ok: false, error: 'unauthorized' }, 401);
-  const { name, permissions } = ctx.body || {};
-  const result = db.createApiKey(u.id, name || 'default', permissions || 'read');
-  db.logActivity(u.id, u.full_name, 'API key جدید ساخت', name || 'default');
+  const b = ctx.body || {};
+  const cleanName = sanitize(String(b.name || 'default'), 80) || 'default';
+  const perm = b.permissions === undefined ? 'read' : String(b.permissions).trim();
+  if (!['read', 'write'].includes(perm)) return bad(ctx, 'سطح دسترسی کلید معتبر نیست');
+  const result = db.createApiKey(u.id, cleanName, perm);
+  db.logActivity(u.id, u.full_name, 'API key جدید ساخت', cleanName);
   ctx.json({ ok: true, key: result }); /* فقط همین‌بار key کامل نشون داده می‌شه */
 });
 
@@ -254,9 +331,17 @@ app.put('/api/me', (ctx) => {
   const u = needCoach(ctx);
   if (!u) return;
   const b = ctx.body || {};
+  let cleanPhone;
+  if (b.phone !== undefined) {
+    const ph = b.phone === null ? '' : String(b.phone).trim();
+    if (ph && !/^[+0-9\s-]{7,20}$/.test(ph)) {
+      return bad(ctx, 'شماره موبایل معتبر نیست');
+    }
+    cleanPhone = ph || null;
+  }
   const updated = db.updateUser(u.id, {
     full_name: b.full_name !== undefined ? sanitize(String(b.full_name), 120) : undefined,
-    phone: b.phone !== undefined ? sanitize(String(b.phone), 20) : undefined,
+    phone: cleanPhone,
     belt: b.belt !== undefined ? sanitize(String(b.belt), 40) : undefined,
     notes: b.notes !== undefined ? sanitize(String(b.notes), 1000) : undefined,
     style: b.style !== undefined ? sanitize(String(b.style), 60) : undefined
@@ -272,7 +357,7 @@ app.post('/api/password', (ctx) => {
   }
   const { current, next } = ctx.body || {};
   if (!db.verifyPassword(current, u.password_hash, u.password_salt)) return bad(ctx, 'رمز فعلی درست نیست');
-  if (!next || String(next).length < 6) return bad(ctx, 'رمز جدید باید حداقل ۶ حرف باشد');
+  if (typeof next !== 'string' || next.length < 6 || next.length > 512) return bad(ctx, 'رمز جدید باید بین ۶ تا ۵۱۲ کاراکتر باشد');
   db.setPassword(u.id, next);
   authSession.signIn(ctx, u.id, SITE, app.cookieName);
   ctx.json({ ok: true });
@@ -400,14 +485,14 @@ app.post('/api/members', (ctx) => {
   }
   if (db.findByUsername(username)) return bad(ctx, 'این نام کاربری قبلاً گرفته شده است');
   const password = b.password;
-  if (!password || String(password).length < 4) return bad(ctx, 'رمز عبور باید حداقل ۴ حرف باشد');
+  if (typeof password !== 'string' || password.length < 6 || password.length > 512) {
+    return bad(ctx, 'رمز عبور باید بین ۶ تا ۵۱۲ کاراکتر باشد');
+  }
   const member = db.createUser({
-    ...b,
+    ...pickMemberFields(b),
     full_name: fullName,
     username,
-    password,
-    notes: b.notes !== undefined ? sanitize(String(b.notes), 1000) : undefined,
-    experience: b.experience !== undefined ? sanitize(String(b.experience), 160) : undefined
+    password
   }, 'member');
   db.logActivity(u.id, u.full_name, 'شاگرد جدید ثبت کرد', member.full_name);
 
@@ -431,7 +516,8 @@ app.get('/api/members/:id', (ctx) => {
   const m = db.findById(id);
   if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
   const years = db.all('SELECT DISTINCT year FROM progress WHERE verified=1 ORDER BY year DESC').map((r) => r.year);
-  const year = Number(ctx.query.year) || todayJalali().jy;
+  const year = parseYearParam(ctx.query.year, todayJalali().jy);
+  if (year === null) return bad(ctx, 'سال شمسی معتبر نیست');
   const prog = db.progressYear(m.id, year);
   const reports = db.all('SELECT * FROM self_reports WHERE verified=1 AND user_id = ? ORDER BY year DESC, month DESC', m.id);
   const plans = db.all(
@@ -480,10 +566,7 @@ app.put('/api/members/:id', (ctx) => {
   const m = db.findById(id);
   if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
   const b = ctx.body || {};
-  const patch = { ...b };
-  if (patch.full_name !== undefined) patch.full_name = sanitize(String(patch.full_name), 120);
-  if (patch.notes !== undefined && patch.notes !== null) patch.notes = sanitize(String(patch.notes), 1000);
-  if (patch.experience !== undefined && patch.experience !== null) patch.experience = sanitize(String(patch.experience), 160);
+  const patch = pickMemberFields(b);
   const updated = db.updateUser(m.id, patch);
   db.logActivity(u.id, u.full_name, 'اطلاعات شاگرد را ویرایش کرد', updated.full_name);
   ctx.json({ ok: true, member: db.publicUser(updated) });
@@ -498,7 +581,9 @@ app.post('/api/members/:id/password', (ctx) => {
   const m = db.findById(id);
   if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
   const next = (ctx.body || {}).password;
-  if (!next || String(next).length < 4) return bad(ctx, 'رمز عبور باید حداقل ۴ حرف باشد');
+  if (typeof next !== 'string' || next.length < 6 || next.length > 512) {
+    return bad(ctx, 'رمز عبور باید بین ۶ تا ۵۱۲ کاراکتر باشد');
+  }
   db.setPassword(m.id, next);
   db.logActivity(u.id, u.full_name, 'رمز عبور شاگرد را بازنشانی کرد', m.full_name);
   ctx.json({ ok: true });
@@ -571,7 +656,7 @@ app.post('/api/members/:id/remind', (ctx) => {
 app.get('/api/attendance', (ctx) => {
   if (!needCoach(ctx)) return;
   const date = String(ctx.query.date || todayISODate()).slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return bad(ctx, 'تاریخ معتبر نیست');
+  if (!isValidIsoDate(date)) return bad(ctx, 'تاریخ معتبر نیست');
   const rows = db.listAttendanceByDate(date);
   const byUser = new Map(rows.map((r) => [r.user_id, r]));
   const j = todayJalali();
@@ -603,38 +688,60 @@ app.post('/api/attendance', (ctx) => {
   if (!u) return;
   const b = ctx.body || {};
   const session_date = String(b.session_date || todayISODate()).slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(session_date)) return bad(ctx, 'تاریخ جلسه معتبر نیست');
+  if (!isValidIsoDate(session_date)) return bad(ctx, 'تاریخ جلسه معتبر نیست');
   if (session_date > todayISODate()) return bad(ctx, 'امکان ثبت حضور و غیاب برای تاریخ آینده وجود ندارد');
 
   const entries = Array.isArray(b.entries)
     ? b.entries
     : (b.user_id ? [{ user_id: b.user_id, status: b.status, note: b.note }] : []);
   if (!entries.length) return bad(ctx, 'حداقل یک وضعیت حضور ارسال کنید');
+  if (entries.length > 500) return bad(ctx, 'تعداد ردیف‌های حضور و غیاب بیش از حد مجاز است');
 
-  const saved = [];
+  const normalized = [];
   for (const item of entries) {
     const uid = parseId(item && item.user_id);
     if (!uid) continue;
     const m = db.findById(uid);
     if (!m || m.role !== 'member') continue;
-    const rec = db.recordAttendance({
+    if (!['present', 'absent', 'excused'].includes(item.status)) {
+      return bad(ctx, 'وضعیت حضور نامعتبر است');
+    }
+    normalized.push({
       user_id: m.id,
       session_date,
       status: item.status,
       note: item.note ? sanitize(String(item.note), 300) : null
-    }, u.id);
-    saved.push(rec);
+    });
   }
-  if (!saved.length) return bad(ctx, 'شاگرد معتبری در لیست یافت نشد', 404);
-  db.logActivity(u.id, u.full_name, 'حضور و غیاب را ثبت کرد', `${session_date} (${faNum(saved.length)} نفر)`);
-  ctx.json({ ok: true, saved: saved.length, date: session_date });
+  if (!normalized.length) return bad(ctx, 'شاگرد معتبری در لیست یافت نشد', 404);
+
+  let savedCount = 0;
+  db.execWithRetry('BEGIN IMMEDIATE');
+  try {
+    for (const item of normalized) {
+      db.recordAttendance(item, u.id);
+      savedCount += 1;
+    }
+    db.db.exec('COMMIT');
+  } catch (err) {
+    try { db.db.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw err;
+  }
+  db.logActivity(u.id, u.full_name, 'حضور و غیاب را ثبت کرد', `${session_date} (${faNum(savedCount)} نفر)`);
+  ctx.json({ ok: true, saved: savedCount, date: session_date });
 });
 
 app.get('/api/tuition/receipts', (ctx) => {
   if (!needCoach(ctx)) return;
   const status = ['pending', 'approved', 'rejected'].includes(ctx.query.status) ? ctx.query.status : undefined;
-  const year = ctx.query.year ? Number(ctx.query.year) : undefined;
-  const month = ctx.query.month ? Number(ctx.query.month) : undefined;
+  const year = ctx.query.year !== undefined && ctx.query.year !== '' ? parseYearParam(ctx.query.year, null) : undefined;
+  if (year === null) return bad(ctx, 'سال شمسی معتبر نیست');
+  let month;
+  if (ctx.query.month !== undefined && ctx.query.month !== '') {
+    const m = Number(ctx.query.month);
+    if (!Number.isInteger(m) || m < 1 || m > 12) return bad(ctx, 'ماه معتبر نیست');
+    month = m;
+  }
   const receipts = db.listTuitionReceipts({ status, year, month, limit: 150 });
   const pendingCount = db.get("SELECT COUNT(*) AS c FROM tuition_receipts r JOIN users u ON u.id = r.user_id WHERE r.status = 'pending' AND u.verified = 1").c;
   ctx.json({ ok: true, receipts, pendingCount });
@@ -808,7 +915,8 @@ app.get('/api/progress', (ctx) => {
   if (!userId) return bad(ctx, 'شناسه شاگرد معتبر نیست');
   const m = db.findById(userId);
   if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
-  const year = Number(ctx.query.year) || todayJalali().jy;
+  const year = parseYearParam(ctx.query.year, todayJalali().jy);
+  if (year === null) return bad(ctx, 'سال شمسی معتبر نیست');
   const prog = db.progressYear(userId, year);
   const reports = db.all('SELECT * FROM self_reports WHERE verified=1 AND user_id = ? AND year = ? ORDER BY month', userId, year);
   ctx.json({ ok: true, member: db.publicUser(m), year, progress: prog.months, selfReports: reports });
@@ -823,7 +931,9 @@ app.put('/api/progress', (ctx) => {
   if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
   const year = Number(b.year);
   const month = Number(b.month);
-  if (!year || !month || month < 1 || month > 12) return bad(ctx, 'سال و ماه معتبر وارد کنید');
+  if (!Number.isInteger(year) || year < 1300 || year > 1600 || !Number.isInteger(month) || month < 1 || month > 12) {
+    return bad(ctx, 'سال و ماه معتبر وارد کنید');
+  }
   const cleanNote = b.note === undefined ? undefined : (b.note === null ? null : sanitize(String(b.note), 1000));
   const row = db.saveProgress({
     user_id: m.id, year, month,
@@ -860,7 +970,8 @@ app.delete('/api/progress/:id', (ctx) => {
 
 app.get('/api/progress/club', (ctx) => {
   if (!needCoach(ctx)) return;
-  const year = Number(ctx.query.year) || todayJalali().jy;
+  const year = parseYearParam(ctx.query.year, todayJalali().jy);
+  if (year === null) return bad(ctx, 'سال شمسی معتبر نیست');
   ctx.json({ ok: true, year, rows: db.clubMatrix(year) });
 });
 
@@ -874,7 +985,8 @@ app.get('/api/years', (ctx) => {
 
 app.get('/api/export/progress', (ctx) => {
   if (!needCoach(ctx)) return;
-  const year = Number(ctx.query.year) || todayJalali().jy;
+  const year = parseYearParam(ctx.query.year, todayJalali().jy);
+  if (year === null) return bad(ctx, 'سال شمسی معتبر نیست');
   if (ctx.query.detail === 'full') {
     const members = db.listMembers();
     const header = ['نام شاگرد', 'رشته', 'کمربند', 'سال', 'ماه', 'شماره ماه', 'جلسات', 'استقامت', 'قدرت', 'تکنیک', 'انعطاف', 'انضباط', 'وزن (کیلوگرم)', 'نمره کل', 'یادداشت مربی'];
@@ -961,7 +1073,8 @@ app.get('/api/export/members', (ctx) => {
 app.get('/api/export/tuition', (ctx) => {
   if (!needCoach(ctx)) return;
   const j = todayJalali();
-  const year = ctx.query.year ? Number(ctx.query.year) : undefined;
+  const year = parseYearParam(ctx.query.year, undefined);
+  if (year === null) return bad(ctx, 'سال شمسی معتبر نیست');
   const statusLabel = { pending: 'در انتظار بررسی', approved: 'تایید شده', rejected: 'رد شده' };
   const receipts = db.listTuitionReceipts({ year, limit: 500 });
   const header = ['نام شاگرد', 'رشته', 'کمربند', 'سال', 'ماه', 'مبلغ (تومان)', '۴ رقم کارت', 'کد پیگیری', 'وضعیت', 'یادداشت شاگرد', 'پاسخ مربی', 'تاریخ ثبت'];
@@ -1103,7 +1216,8 @@ app.get('/v1/progress/:userId', (ctx) => {
   if (!u) return ctx.json({ ok: false, error: 'unauthorized' }, 401);
   const uid = parseId(ctx.params.userId);
   if (!uid) return bad(ctx, 'شناسه شاگرد نامعتبر است');
-  const year = Number(ctx.query.year) || todayJalali().jy;
+  const year = parseYearParam(ctx.query.year, todayJalali().jy);
+  if (year === null) return bad(ctx, 'سال شمسی معتبر نیست');
   const prog = db.progressYear(uid, year);
   ctx.json({ ok: true, progress: prog });
 });
@@ -1114,8 +1228,8 @@ app.get('/v1/announcements', (ctx) => {
   ctx.json({ ok: true, announcements: db.all('SELECT * FROM announcements WHERE verified=1 ORDER BY created_at DESC LIMIT 50') });
 });
 
-require('../shared/academy').mount(app, { role: 'coach', user: coach });
-require('../shared/academy').mount(app, { admin: true });
+academy.mount(app, { role: 'coach', user: coach });
+academy.mount(app, { admin: true });
 
 const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`پنل مربی: http://localhost:${PORT}`);

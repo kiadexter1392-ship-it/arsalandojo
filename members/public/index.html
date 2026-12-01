@@ -674,6 +674,11 @@
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.classList.toggle('flipped'); }
     });
   });
+
+  /* ── Service Worker registration for offline support ── */
+  if ('serviceWorker' in navigator && window.UI) {
+    navigator.serviceWorker.register(UI.PATH_PREFIX + '/sw.js', { scope: UI.PATH_PREFIX + '/' }).catch(function() {});
+  }
 })();
 </script>
 </body>

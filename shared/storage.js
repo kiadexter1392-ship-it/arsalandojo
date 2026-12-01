@@ -87,8 +87,218 @@ function inspectBinary(buf) {
   return null;
 }
 
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+const PNG_SAFE_CHUNKS = new Set(['IHDR', 'PLTE', 'IDAT', 'IEND', 'tRNS', 'gAMA', 'cHRM', 'sRGB', 'pHYs']);
+
+function stripPngMetadata(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIG)) {
+    throw Object.assign(new Error('ساختار فایل PNG معتبر نیست'), { status: 400 });
+  }
+  const kept = [PNG_SIG];
+  let offset = 8;
+  let seenIhdr = false;
+  let seenIdat = false;
+  let seenIend = false;
+
+  while (offset + 12 <= buf.length) {
+    const len = buf.readUInt32BE(offset);
+    if (len > 0x7FFFFFFF || offset + 12 + len > buf.length) {
+      throw Object.assign(new Error('قطعات تصویر PNG ناقص یا دستکاری‌شده است'), { status: 400 });
+    }
+    const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+    if (!/^[A-Za-z]{4}$/.test(type)) {
+      throw Object.assign(new Error('نوع قطعه در PNG نامعتبر است'), { status: 400 });
+    }
+    if (!seenIhdr) {
+      if (type !== 'IHDR' || len !== 13) {
+        throw Object.assign(new Error('سرآیند IHDR در تصویر PNG معتبر نیست'), { status: 400 });
+      }
+      seenIhdr = true;
+    }
+    if (type === 'IDAT') seenIdat = true;
+    const chunkEnd = offset + 12 + len;
+    if (PNG_SAFE_CHUNKS.has(type)) {
+      kept.push(buf.subarray(offset, chunkEnd));
+    }
+    offset = chunkEnd;
+    if (type === 'IEND') {
+      seenIend = true;
+      break;
+    }
+  }
+  if (!seenIhdr || !seenIdat || !seenIend) {
+    throw Object.assign(new Error('ساختار کامل تصویر PNG تأیید نشد'), { status: 400 });
+  }
+  return Buffer.concat(kept);
+}
+
+function stripJpegMetadata(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 4 || buf[0] !== 0xFF || buf[1] !== 0xD8) {
+    throw Object.assign(new Error('ساختار فایل JPEG معتبر نیست'), { status: 400 });
+  }
+  const out = [Buffer.from([0xFF, 0xD8])];
+  let pos = 2;
+  let seenSof = false;
+  let seenSos = false;
+
+  while (pos < buf.length) {
+    while (pos < buf.length && buf[pos] === 0xFF) pos += 1;
+    if (pos >= buf.length) break;
+    const marker = buf[pos - 1] === 0xFF ? buf[pos] : 0;
+    pos += 1;
+    if (!marker) {
+      throw Object.assign(new Error('ساختار نشانگر JPEG نامعتبر است'), { status: 400 });
+    }
+    if (marker === 0xD9) { // EOI
+      out.push(Buffer.from([0xFF, 0xD9]));
+      break;
+    }
+    if (marker === 0x00 || (marker >= 0xD0 && marker <= 0xD7) || marker === 0x01) {
+      out.push(Buffer.from([0xFF, marker]));
+      continue;
+    }
+    if (pos + 2 > buf.length) {
+      throw Object.assign(new Error('طول بخش JPEG ناقص است'), { status: 400 });
+    }
+    const segLen = buf.readUInt16BE(pos);
+    if (segLen < 2 || pos + segLen > buf.length) {
+      throw Object.assign(new Error('بخش داده در JPEG خارج از محدوده است'), { status: 400 });
+    }
+    const isSof = (marker >= 0xC0 && marker <= 0xC3) || (marker >= 0xC5 && marker <= 0xC7) ||
+      (marker >= 0xC9 && marker <= 0xCB) || (marker >= 0xCD && marker <= 0xCF);
+    if (isSof) seenSof = true;
+
+    if (marker === 0xDA) { // SOS — copy entropy scan stream until EOI
+      seenSos = true;
+      out.push(Buffer.from([0xFF, marker]), buf.subarray(pos, pos + segLen));
+      let scanPos = pos + segLen;
+      let eoiPos = -1;
+      while (scanPos + 1 < buf.length) {
+        if (buf[scanPos] === 0xFF) {
+          const next = buf[scanPos + 1];
+          if (next === 0x00 || (next >= 0xD0 && next <= 0xD7) || next === 0xFF) {
+            scanPos += (next === 0xFF ? 1 : 2);
+            continue;
+          }
+          if (next === 0xD9) {
+            eoiPos = scanPos + 2;
+            break;
+          }
+        }
+        scanPos += 1;
+      }
+      if (eoiPos > 0) {
+        out.push(buf.subarray(pos + segLen, eoiPos));
+      } else {
+        out.push(buf.subarray(pos + segLen), Buffer.from([0xFF, 0xD9]));
+      }
+      break;
+    }
+
+    // Strip EXIF/XMP/IPTC/ICC/Comment segments (APP1..APP13, APP15, COM)
+    const isMetadataSegment = (marker >= 0xE1 && marker <= 0xED) || marker === 0xEF || marker === 0xFE;
+    if (!isMetadataSegment) {
+      out.push(Buffer.from([0xFF, marker]), buf.subarray(pos, pos + segLen));
+    }
+    pos += segLen;
+  }
+
+  if (!seenSof || !seenSos) {
+    throw Object.assign(new Error('فایل JPEG فاقد داده‌های معتبر تصویر است'), { status: 400 });
+  }
+  return Buffer.concat(out);
+}
+
+function stripWebpMetadata(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 20 ||
+      buf.subarray(0, 4).toString('ascii') !== 'RIFF' ||
+      buf.subarray(8, 12).toString('ascii') !== 'WEBP') {
+    throw Object.assign(new Error('ساختار فایل WebP معتبر نیست'), { status: 400 });
+  }
+  const declaredEnd = Math.min(buf.length, 8 + buf.readUInt32LE(4));
+  const chunks = [];
+  let offset = 12;
+  let seenImageFrame = false;
+
+  while (offset + 8 <= declaredEnd) {
+    const fourCC = buf.subarray(offset, offset + 4).toString('ascii');
+    const size = buf.readUInt32LE(offset + 4);
+    const paddedSize = size + (size & 1);
+    if (offset + 8 + size > declaredEnd) {
+      throw Object.assign(new Error('قطعات تصویر WebP ناقص است'), { status: 400 });
+    }
+    if (['VP8 ', 'VP8L', 'ANMF'].includes(fourCC)) seenImageFrame = true;
+    const isMetadataChunk = ['EXIF', 'XMP ', 'ICCP'].includes(fourCC);
+    if (!isMetadataChunk) {
+      const sliceEnd = Math.min(declaredEnd, offset + 8 + paddedSize);
+      const copy = Buffer.from(buf.subarray(offset, sliceEnd));
+      if (fourCC === 'VP8X' && size >= 4) {
+        // Clear ICCP (0x20), EXIF (0x08), XMP (0x04) metadata flags in VP8X header
+        copy[8] = copy[8] & ~(0x20 | 0x08 | 0x04);
+      }
+      if (copy.length === 8 + size && (size & 1)) {
+        chunks.push(copy, Buffer.from([0]));
+      } else {
+        chunks.push(copy);
+      }
+    }
+    offset += 8 + paddedSize;
+  }
+
+  if (!seenImageFrame) {
+    throw Object.assign(new Error('فایل WebP فاقد فریم معتبر تصویر است'), { status: 400 });
+  }
+  const body = Buffer.concat(chunks);
+  const header = Buffer.alloc(12);
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(4 + body.length, 4);
+  header.write('WEBP', 8, 'ascii');
+  return Buffer.concat([header, body]);
+}
+
+function validatePdfBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 16 || buf.subarray(0, 5).toString('ascii') !== '%PDF-') {
+    throw Object.assign(new Error('ساختار فایل PDF معتبر نیست'), { status: 400 });
+  }
+  const text = buf.toString('latin1');
+  if (!text.includes('%%EOF')) {
+    throw Object.assign(new Error('ساختار پایانی فایل PDF کامل نیست'), { status: 400 });
+  }
+  if (/\/(?:JavaScript|JS|Launch|SubmitForm|ImportData|RichMedia|OpenAction|AA)\b/i.test(text)) {
+    throw Object.assign(new Error('فایل PDF حاوی اسکریپت یا دستور اجرایی غیرمجاز است'), { status: 400 });
+  }
+  return buf;
+}
+
+function sanitizeBinaryPayload(buf, mime) {
+  if (mime === 'image/png') return stripPngMetadata(buf);
+  if (mime === 'image/jpeg') return stripJpegMetadata(buf);
+  if (mime === 'image/webp') return stripWebpMetadata(buf);
+  if (mime === 'application/pdf') return validatePdfBuffer(buf);
+  throw Object.assign(new Error('نوع فایل مجاز نیست'), { status: 400 });
+}
+
+function sanitizeFileName(rawName, expectedExt = null) {
+  const base = path.basename(String(rawName || '').replace(/\\/g, '/'));
+  let clean = base
+    .replace(/[\x00-\x1f\x7f<>:"/|?*]/g, '')
+    .replace(/^\.+/, '')
+    .trim();
+  if (!clean) clean = 'file';
+  if (expectedExt) {
+    const cleanExt = expectedExt.replace(/^\.+/, '').toLowerCase();
+    const stem = clean.replace(/\.[^.]+$/, '') || 'file';
+    clean = `${stem.slice(0, 72)}.${cleanExt}`;
+  }
+  return clean.slice(0, 100);
+}
+
 function parseDataUrl(dataUrl, { allowedMimes = ['image/png', 'image/jpeg', 'image/webp'], maxBytes = 1500000 } = {}) {
   const raw = String(dataUrl || '').trim();
+  const maxEncoded = Math.ceil((maxBytes * 4) / 3) + 128;
+  if (!raw || raw.length > maxEncoded) {
+    throw Object.assign(new Error('حجم فایل خارج از محدوده مجاز است'), { status: 400 });
+  }
   const match = /^data:(image\/(?:png|jpeg|jpg|webp)|application\/pdf);base64,([A-Za-z0-9+/=]+)$/.exec(raw);
   if (!match) {
     throw Object.assign(new Error('فرمت فایل مجاز نیست'), { status: 400 });
@@ -105,10 +315,11 @@ function parseDataUrl(dataUrl, { allowedMimes = ['image/png', 'image/jpeg', 'ima
   if (!actualMime || actualMime !== declaredMime || !allowedMimes.includes(actualMime)) {
     throw Object.assign(new Error('محتوای واقعی فایل با پسوند و فرمت اعلام‌شده مطابقت ندارد'), { status: 400 });
   }
+  const cleaned = sanitizeBinaryPayload(buffer, actualMime);
   return {
     mime: actualMime,
     ext: MIME_TO_EXT[actualMime],
-    buffer
+    buffer: cleaned
   };
 }
 
@@ -121,8 +332,18 @@ function resolveSafeKey(key) {
   if (!ALLOWED_BUCKETS.has(bucket)) return null;
   if (!/^\d{6}$/.test(ym)) return null;
   if (!/^[a-f0-9]{24,64}\.(png|jpg|webp|pdf)$/.test(filename)) return null;
-  const fullPath = path.resolve(STORAGE_DIR, bucket, ym, filename);
-  if (!fullPath.startsWith(STORAGE_DIR + path.sep)) return null;
+  let realBase;
+  try { realBase = fs.realpathSync(STORAGE_DIR); } catch { realBase = path.resolve(STORAGE_DIR); }
+  const fullPath = path.resolve(realBase, bucket, ym, filename);
+  if (!fullPath.startsWith(realBase + path.sep)) return null;
+  if (fs.existsSync(fullPath)) {
+    try {
+      const realTarget = fs.realpathSync(fullPath);
+      if (!realTarget.startsWith(realBase + path.sep)) return null;
+    } catch {
+      return null;
+    }
+  }
   return { key: `${bucket}/${ym}/${filename}`, bucket, ym, filename, fullPath };
 }
 
@@ -137,6 +358,7 @@ function putObject(bucket, buffer, mime) {
   if (!actualMime || actualMime !== mime || !MIME_TO_EXT[actualMime]) {
     throw Object.assign(new Error('محتوای باینری فایل نامعتبر است'), { status: 400 });
   }
+  const cleaned = sanitizeBinaryPayload(buffer, actualMime);
   const ym = new Date().toISOString().slice(0, 7).replace('-', '');
   const ext = MIME_TO_EXT[actualMime];
   const filename = `${crypto.randomBytes(16).toString('hex')}.${ext}`;
@@ -145,10 +367,10 @@ function putObject(bucket, buffer, mime) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const target = path.join(dir, filename);
   const tmp = path.join(dir, `.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-  fs.writeFileSync(tmp, buffer, { mode: 0o600 });
+  fs.writeFileSync(tmp, cleaned, { mode: 0o600 });
   fs.renameSync(tmp, target);
-  const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
-  return { key, mime: actualMime, size: buffer.length, sha256 };
+  const sha256 = crypto.createHash('sha256').update(cleaned).digest('hex');
+  return { key, mime: actualMime, size: cleaned.length, sha256 };
 }
 
 function putDataUrl(bucket, dataUrl, opts = {}) {
@@ -269,6 +491,12 @@ module.exports = {
   ALLOWED_BUCKETS,
   getStorageSecret,
   inspectBinary,
+  stripPngMetadata,
+  stripJpegMetadata,
+  stripWebpMetadata,
+  validatePdfBuffer,
+  sanitizeBinaryPayload,
+  sanitizeFileName,
   parseDataUrl,
   resolveSafeKey,
   putObject,

@@ -12,6 +12,7 @@ const path = require('node:path');
 
 const { readPorts, readStoragePort } = require('./shared/ports');
 const { proxy, stripUntrustedProxyHeaders } = require('./shared/proxy');
+const { isValidHostHeader } = require('./shared/server');
 const storage = require('./shared/storage');
 
 const { gateway: PORT, coach: COACH_PORT, member: MEMBER_PORT } = readPorts();
@@ -102,6 +103,11 @@ if (PORT) {
     // Strip any attacker-supplied internal proxy headers before routing
     req.headers = stripUntrustedProxyHeaders(req.headers);
 
+    if (req.headers.host && !isValidHostHeader(String(req.headers.host))) {
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify({ ok: false, error: 'سرآیند میزبان نامعتبر است' }));
+    }
+
     const url = req.url;
     let parsed;
     try {
@@ -160,7 +166,7 @@ if (PORT) {
 
     /* مسیرهای پنل مربی (با پیشوند /coach) */
     if (parsed.pathname.startsWith('/coach/') || parsed.pathname.startsWith('/v1/')) {
-      req.url = url.replace(/^\/coach/, '') || '/';
+      req.url = '/' + url.replace(/^\/coach/, '').replace(/^\/+/, '');
       return proxy(COACH_PORT, { prefix: '/coach' })(req, res);
     }
 

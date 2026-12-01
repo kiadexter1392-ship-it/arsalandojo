@@ -4,8 +4,8 @@ const db = require('../shared/db');
 require('../shared/academy');
 const role = process.argv[2];
 const { ACCOUNT_USERNAME: username, ACCOUNT_PASSWORD: password, ACCOUNT_NAME: full_name } = process.env;
-if (!['admin','coach'].includes(role) || !/^[-a-zA-Z0-9._]{3,30}$/.test(username || '') || String(password || '').length < 12 || String(full_name || '').trim().length < 3) {
-  console.error('Usage: ACCOUNT_USERNAME=... ACCOUNT_NAME=... ACCOUNT_PASSWORD=<secret> node scripts/create-account.js admin|coach\nPassword must have at least 12 characters. Existing accounts are never overwritten.');
+if (!['admin','coach'].includes(role) || !/^[-a-zA-Z0-9._]{3,30}$/.test(username || '') || String(password || '').length < 8 || String(full_name || '').trim().length < 3) {
+  console.error('Usage: ACCOUNT_USERNAME=... ACCOUNT_NAME=... ACCOUNT_PASSWORD=<secret> node scripts/create-account.js admin|coach\nPassword must have at least 8 characters. Existing accounts are never overwritten.');
   process.exit(1);
 }
 try {
