@@ -32,8 +32,6 @@
     <a href="#pricing">شهریه</a>
     <a href="#contact">تماس</a>
     <a href="#auth">ورود / ثبت‌نام</a>
-    <a href="#" id="coachLink" class="nav-btn">پنل مربی</a>
-    <a href="../admin" class="nav-btn">مدیریت</a>
   </div>
   <button class="nav-menu-btn" id="menuBtn" aria-label="منو">☰</button>
 </nav>
@@ -370,7 +368,6 @@
   }
 
   UI.loadConfig().then(function(cfg) {
-    document.getElementById('coachLink').href = UI.peerUrl(cfg.coachPort);
     if (cfg && cfg.googleClientId) {
       webGoogleClientId = String(cfg.googleClientId);
       initWebGoogleSignIn(webGoogleClientId);

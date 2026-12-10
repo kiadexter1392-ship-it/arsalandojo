@@ -4,7 +4,7 @@
 (function () {
   'use strict';
 
-  const { api, toast, modal, closeModal, esc, fa, STATUS, METRICS, heatClass, avatar, peerUrl } = UI;
+  const { api, toast, modal, closeModal, esc, fa, STATUS, METRICS, heatClass, avatar } = UI;
   const J = window.Jalali;
 
   let CFG = null;
@@ -57,7 +57,6 @@
       return;
     }
 
-    document.getElementById('coachLink').href = peerUrl(CFG.coachPort);
     document.getElementById('meAvatar').innerHTML = UI.avatar(ME);
     document.getElementById('todayLabel').textContent = J.formatJalali(new Date());
 

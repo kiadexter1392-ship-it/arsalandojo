@@ -101,7 +101,7 @@ async function freePort() {
       await member.locator('#loginBtn').click();
       await member.waitForURL(coach + '/member/panel');
       await member.locator('#meAvatar .avatar').waitFor();
-      assert.equal(await member.locator('#coachLink').getAttribute('href'), coach + '/');
+      assert.equal(await member.locator('#coachLink').count(), 0);
       for (const key of ['plans', 'progress', 'news', 'profile', 'home']) {
         await member.locator('.gdock-item[data-key="' + key + '"]').click();
         await member.waitForFunction(key => document.querySelector('#view-' + key)?.classList.contains('active')

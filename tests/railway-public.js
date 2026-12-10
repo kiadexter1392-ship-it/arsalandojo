@@ -37,7 +37,7 @@ async function get(url) {
     assert.equal((await get(base+route)).status,401,'Private data must not be readable anonymously: '+route);
   }
   for(const base of [coach,member]) for(const asset of ['/ui/academy.js','/ui/academy.css','/ui/sport-catalog.js','/ui/MagnifyingDock.js']) assert.equal((await get(base+asset)).status,200,base+asset);
-  const landing=await (await get(member+'/')).text(); assert.match(landing,/href="\.\.\/admin"/); assert.match(landing,/name="birth_date"/);
+  const landing=await (await get(member+'/')).text(); assert.doesNotMatch(landing,/href="\.\.\/admin"/); assert.doesNotMatch(landing,/id="coachLink"/); assert.match(landing,/name="birth_date"/);
   if(process.env.BROWSER==='1') {
     const {chromium}=require('playwright-core'), mod=require('@sparticuz/chromium'), binary=mod.default||mod;
     const browser=await chromium.launch({executablePath:await binary.executablePath(),args:['--no-sandbox','--disable-dev-shm-usage','--disable-gpu'],headless:true});
