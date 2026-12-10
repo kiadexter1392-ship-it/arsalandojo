@@ -398,6 +398,18 @@
     }
   }).catch(function() {});
 
+  function flushAndroidCookies() {
+    try {
+      if (window.AndroidDojoBridge) {
+        if (typeof window.AndroidDojoBridge.flushCookies === 'function') {
+          window.AndroidDojoBridge.flushCookies();
+        } else if (typeof window.AndroidDojoBridge.onPortalGoogleLoginComplete === 'function') {
+          window.AndroidDojoBridge.onPortalGoogleLoginComplete();
+        }
+      }
+    } catch (_) {}
+  }
+
   function getPostLoginTarget(defaultPath) {
     try {
       if (sessionStorage.getItem('arslan_post_login_view') === 'payment') {
@@ -407,6 +419,25 @@
     } catch (_) {}
     return UI.PATH_PREFIX + (defaultPath || '/panel');
   }
+
+  var sessionCheckInFlight = false;
+  function redirectIfLoggedIn() {
+    if (sessionCheckInFlight || !window.UI) return;
+    sessionCheckInFlight = true;
+    UI.api('/api/me').then(function(me) {
+      if (me && me.ok && me.user) {
+        flushAndroidCookies();
+        location.replace(getPostLoginTarget('/panel'));
+      }
+    }).catch(function() {}).finally(function() {
+      sessionCheckInFlight = false;
+    });
+  }
+  redirectIfLoggedIn();
+  window.addEventListener('pageshow', function(ev) {
+    if (ev && ev.persisted) redirectIfLoggedIn();
+  });
+  window.addEventListener('online', redirectIfLoggedIn);
 
   function parsePricingToman(item) {
     if (item && Number.isFinite(Number(item.priceNum)) && Number(item.priceNum) > 0) {
@@ -578,9 +609,7 @@
     .then(function(data) {
       if (data && data.registered) {
         showToast('ورود انجام شد، در حال انتقال به پنل...', 'ok');
-        if (window.AndroidDojoBridge && typeof window.AndroidDojoBridge.onPortalGoogleLoginComplete === 'function') {
-          window.AndroidDojoBridge.onPortalGoogleLoginComplete();
-        }
+        flushAndroidCookies();
         setTimeout(function() {
           location.href = getPostLoginTarget(data.redirect || '/panel');
         }, 180);
@@ -633,9 +662,7 @@
       password: password
     }}).then(function() {
       showToast('وارد حساب شدید', 'ok');
-      if (window.AndroidDojoBridge && typeof window.AndroidDojoBridge.onPortalGoogleLoginComplete === 'function') {
-        window.AndroidDojoBridge.onPortalGoogleLoginComplete();
-      }
+      flushAndroidCookies();
       setTimeout(function() { location.href = getPostLoginTarget('/panel'); }, 300);
     }).catch(function(err) {
       showToast(err.message, 'warn');
@@ -657,9 +684,7 @@
     UI.api('/api/register', { method: 'POST', body: data })
     .then(function() {
       showToast('حساب شما ساخته شد', 'ok');
-      if (window.AndroidDojoBridge && typeof window.AndroidDojoBridge.onPortalGoogleLoginComplete === 'function') {
-        window.AndroidDojoBridge.onPortalGoogleLoginComplete();
-      }
+      flushAndroidCookies();
       setTimeout(function() { location.href = getPostLoginTarget('/panel'); }, 350);
     }).catch(function(err) {
       showAuthMsg(err.message, false);

@@ -108,9 +108,7 @@ import com.example.ui.theme.DojoPurpleGlowSoft
 import com.example.ui.theme.DojoPurpleImperial
 import com.example.ui.theme.DojoPurpleOrchid
 import com.example.ui.theme.DojoPurpleRoyal
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
@@ -744,8 +742,13 @@ private class AndroidDojoBridge(
     }
 
     @JavascriptInterface
-    fun onPortalGoogleLoginComplete() {
+    fun flushCookies() {
         runCatching { CookieManager.getInstance().flush() }
+    }
+
+    @JavascriptInterface
+    fun onPortalGoogleLoginComplete() {
+        flushCookies()
     }
 
     @JavascriptInterface
@@ -1322,16 +1325,15 @@ fun DojoPortalScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
-        val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> webViewRef?.onResume()
                 Lifecycle.Event.ON_PAUSE -> {
                     webViewRef?.onPause()
-                    ioScope.launch { runCatching { CookieManager.getInstance().flush() } }
+                    runCatching { CookieManager.getInstance().flush() }
                 }
                 Lifecycle.Event.ON_STOP -> {
-                    ioScope.launch { runCatching { CookieManager.getInstance().flush() } }
+                    runCatching { CookieManager.getInstance().flush() }
                 }
                 else -> Unit
             }
@@ -1339,7 +1341,7 @@ fun DojoPortalScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            ioScope.launch { runCatching { CookieManager.getInstance().flush() } }
+            runCatching { CookieManager.getInstance().flush() }
             webViewRef?.let { wv ->
                 runCatching { wv.stopLoading() }
                 runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
@@ -1498,9 +1500,7 @@ fun DojoPortalScreen(
                                 canGoBack = view?.canGoBack() == true
                                 view?.evaluateJavascript(GLASS_THEME_AND_VIEWPORT_JS, null)
                                 pageFinishTick++
-                                scope.launch(Dispatchers.IO) {
-                                    runCatching { CookieManager.getInstance().flush() }
-                                }
+                                runCatching { CookieManager.getInstance().flush() }
                             }
 
                             override fun shouldOverrideUrlLoading(

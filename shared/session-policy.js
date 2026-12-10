@@ -5,6 +5,6 @@ const DAY_SECONDS = 86400;
 const RENEW_INTERVAL_SECONDS = DAY_SECONDS;
 function lifetimeSeconds(site) {
   if (!['member', 'coach', 'admin'].includes(site)) throw new Error('Unknown session site');
-  return (site === 'admin' ? 30 : 180) * DAY_SECONDS;
+  return (site === 'admin' ? 180 : 365) * DAY_SECONDS;
 }
 module.exports = { DAY_SECONDS, RENEW_INTERVAL_SECONDS, lifetimeSeconds };

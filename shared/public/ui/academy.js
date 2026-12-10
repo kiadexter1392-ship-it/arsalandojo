@@ -567,7 +567,16 @@
       const initial=decodeURIComponent(location.hash.slice(1));await show(sections.some(([k])=>k===initial)?initial:sections[0][0]);
     }catch(err){if(admin){$('adminLogin').hidden=false;$('academySession').hidden=true;if(err.status!==401)error(err);}else error(err);}
   }
-  $('loginForm').onsubmit=async event=>{event.preventDefault();const form=event.currentTarget,btn=form.querySelector('button');btn.disabled=true;try{await api('/login','POST',Object.fromEntries(new FormData(form)));form.reset();$('academyError').textContent='';await start();}catch(err){error(err);}finally{btn.disabled=false;}};
-  $('sessionExit').onclick=async()=>{try{await api('/logout','POST',{});location.reload();}catch(err){error(err);}};
+  function flushAndroidCookies() {
+    try {
+      if (window.AndroidDojoBridge) {
+        if (typeof window.AndroidDojoBridge.flushCookies === 'function') window.AndroidDojoBridge.flushCookies();
+        else if (typeof window.AndroidDojoBridge.onPortalGoogleLoginComplete === 'function') window.AndroidDojoBridge.onPortalGoogleLoginComplete();
+      }
+    } catch (_) {}
+  }
+  $('loginForm').onsubmit=async event=>{event.preventDefault();const form=event.currentTarget,btn=form.querySelector('button');btn.disabled=true;try{await api('/login','POST',Object.fromEntries(new FormData(form)));flushAndroidCookies();form.reset();$('academyError').textContent='';await start();}catch(err){error(err);}finally{btn.disabled=false;}};
+  $('sessionExit').onclick=async()=>{try{await api('/logout','POST',{});flushAndroidCookies();location.reload();}catch(err){error(err);}};
+  window.addEventListener('pageshow', event => { if (event && event.persisted && admin) start(); });
   start();
 })();

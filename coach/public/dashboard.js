@@ -51,6 +51,25 @@
       ME = me.user;
       document.getElementById('meAvatar').innerHTML = avatar(ME);
     } catch (err) {
+      const isAuthFailure = err && (err.status === 401 || err.status === 403 || err.message === 'not logged in');
+      if (!isAuthFailure) {
+        const box = document.getElementById('view-overview');
+        document.getElementById('viewTitle').textContent = 'عدم اتصال موقت';
+        document.getElementById('todayLabel').textContent = 'در حال بررسی ارتباط با سرور';
+        if (box) {
+          box.innerHTML = `
+            <div class="card pad-lg center" style="text-align:center;padding:28px 20px">
+              <div style="font-size:32px;margin-bottom:8px">📡</div>
+              <h3 style="margin-bottom:8px">اتصال به سرور برقرار نشد</h3>
+              <p class="muted" style="margin-bottom:16px">ورود شما همچنان حفظ شده است. پس از برقراری اینترنت یا آماده شدن سرور، صفحه را دوباره بازخوانی کنید.</p>
+              <button type="button" class="btn primary" id="coachRetryBtn">تلاش مجدد</button>
+            </div>`;
+          const retry = document.getElementById('coachRetryBtn');
+          if (retry) retry.addEventListener('click', () => location.reload());
+        }
+        window.addEventListener('online', () => location.reload(), { once: true });
+        return;
+      }
       location.href = PATH_PREFIX + '/';
       return;
     }
@@ -113,6 +132,11 @@
     });
     document.getElementById('logoutBtn').addEventListener('click', async () => {
       await api('/api/logout', { method: 'POST' });
+      try {
+        if (window.AndroidDojoBridge && typeof window.AndroidDojoBridge.flushCookies === 'function') {
+          window.AndroidDojoBridge.flushCookies();
+        }
+      } catch (_) {}
       location.href = PATH_PREFIX + '/';
     });
     document.getElementById('quickAction').addEventListener('click', () => planForm());

@@ -154,6 +154,37 @@
       var err = params.get('error');
       if (err) showErr(err);
 
+      function flushAndroidCookies() {
+        try {
+          if (window.AndroidDojoBridge) {
+            if (typeof window.AndroidDojoBridge.flushCookies === 'function') {
+              window.AndroidDojoBridge.flushCookies();
+            } else if (typeof window.AndroidDojoBridge.onPortalGoogleLoginComplete === 'function') {
+              window.AndroidDojoBridge.onPortalGoogleLoginComplete();
+            }
+          }
+        } catch (_) {}
+      }
+
+      var coachSessionChecking = false;
+      function redirectIfCoachLoggedIn() {
+        if (coachSessionChecking || !window.UI) return;
+        coachSessionChecking = true;
+        UI.api('/api/me').then(function (me) {
+          if (me && me.ok && me.user) {
+            flushAndroidCookies();
+            location.replace('dashboard');
+          }
+        }).catch(function () {}).finally(function () {
+          coachSessionChecking = false;
+        });
+      }
+      redirectIfCoachLoggedIn();
+      window.addEventListener('pageshow', function (ev) {
+        if (ev && ev.persisted) redirectIfCoachLoggedIn();
+      });
+      window.addEventListener('online', redirectIfCoachLoggedIn);
+
       registerForm.addEventListener('submit', async function (event) {
         event.preventDefault();
         showErr('');
@@ -171,6 +202,7 @@
           if (!res.ok || data.ok === false) {
             throw new Error(data.error || 'ثبت‌نام انجام نشد');
           }
+          flushAndroidCookies();
           location.href = (data.redirect || 'dashboard').replace(/^\/+/, '');
         } catch (e) {
           showErr(e.message || 'خطا در ثبت‌نام');

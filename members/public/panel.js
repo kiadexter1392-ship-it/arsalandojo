@@ -32,7 +32,7 @@
       ME = me.user;
       state.year = me.jalali.year;
     } catch (err) {
-      if (err && (err.offline || !navigator.onLine) && err.status !== 401 && err.status !== 403) {
+      if (err && err.status !== 401 && err.status !== 403 && err.message !== 'no session') {
         const homeBox = document.getElementById('view-home');
         document.getElementById('viewTitle').textContent = 'حالت آفلاین';
         document.getElementById('todayLabel').textContent = 'عدم اتصال به اینترنت';
@@ -64,6 +64,11 @@
     document.querySelectorAll('.nav-item[data-view]').forEach((b) => b.addEventListener('click', () => switchView(b.dataset.view)));
     document.getElementById('logoutBtn').addEventListener('click', async () => {
       await api('/api/logout', { method: 'POST' });
+      try {
+        if (window.AndroidDojoBridge && typeof window.AndroidDojoBridge.flushCookies === 'function') {
+          window.AndroidDojoBridge.flushCookies();
+        }
+      } catch (_) {}
       try {
         if (navigator.serviceWorker && navigator.serviceWorker.controller) {
           navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_AUTH_CACHES' });
