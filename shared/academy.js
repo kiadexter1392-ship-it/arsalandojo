@@ -5,14 +5,20 @@ const crypto = require('node:crypto');
 const db = require('./db');
 const authSession = require('./auth-session');
 const schema = require('./academy-schema');
-const { todayJalali, enNum } = require('./jalali');
+const { todayJalali, enNum, parseAnyToIso, formatJalaliShort, formatJalaliDateTime, JALALI_MONTHS, faNum } = require('./jalali');
 const { rateLimit, sanitize, getClientIp, parseId, isValidHostHeader } = require('./server');
 const SPORTS = ['کاراته','کراسفیت','بوکس','ژیمناستیک','موی تای'];
 // Administrative operations never appear in student/coach services, even read-only.
 const ADMIN_ONLY = new Set(['attendance','meetings','discounts']);
-const PUBLIC = new Set(['sports','coaches','honours','competitions','classes','challenges','challenge_results','exams','products']);
+const PUBLIC = new Set(['sports','coaches','honours','competitions','classes','challenges','exams','products']);
 const REF = { challenge_id: 'challenges', exam_id: 'exams', class_id: 'classes', product_id: 'products' };
 const ADMIN_COOKIE = 'dojo_admin_session';
+function coachDisc(actor) { return String(actor?.discipline || actor?.style || '').trim(); }
+function fmtDateJalali(v) {
+  if (!v) return '';
+  if (/^\d{4}-\d{2}-\d{2}/.test(String(v))) return formatJalaliShort(String(v).slice(0, 10) + 'T12:00:00Z');
+  return String(v);
+}
 function fail(message, status = 400) { throw Object.assign(new Error(message), { status }); }
 function transaction(fn) {
   db.execWithRetry('BEGIN IMMEDIATE');
@@ -154,7 +160,7 @@ function canRead(kind, role) {
   if (!Object.hasOwn(schema, kind)) return false;
   if (role === 'admin') return true;
   if (ADMIN_ONLY.has(kind)) return false;
-  return (role === 'coach' && !['nutrition','orders','invoices'].includes(kind)) || role === 'member';
+  return (role === 'coach' && !['nutrition','orders','invoices','coaches','sports','products'].includes(kind)) || role === 'member';
 }
 function visible(kind, actor, role) {
   if (!Object.hasOwn(schema, kind) || !canRead(kind, role)) fail('دسترسی مجاز نیست', 403);
@@ -169,8 +175,20 @@ function visible(kind, actor, role) {
     // No individual reviews or names are revealed to the evaluated coach.
     return [...groups.values()].map(g => ({ period: g.period, count: g.count, average: g.total / g.count }));
   }
+  const disc = role === 'coach' ? coachDisc(actor) : '';
   const own=role==='member' && !PUBLIC.has(kind);
   let rows = kind === 'monthly_scores' ? (own?db.all('SELECT * FROM progress WHERE verified=1 AND user_id=? ORDER BY year DESC,month DESC',actor.id):db.all('SELECT * FROM progress WHERE verified=1 ORDER BY year DESC,month DESC')).map(r => ({ id:r.id, user_id:r.user_id, data:{...r, overall:db.computeOverall(r)}, created_at:r.updated_at, updated_at:r.updated_at })) : records(kind,own?actor.id:undefined);
+  if (role === 'coach' && disc) {
+    if (kind === 'monthly_scores') {
+      const allowedIds = new Set(db.all("SELECT id FROM users WHERE verified=1 AND role='member' AND COALESCE(discipline,style,'')=?", disc).map(u => u.id));
+      rows = rows.filter(r => allowedIds.has(r.user_id));
+    } else if (['honours','competitions','classes','challenges','exams'].includes(kind)) {
+      rows = rows.filter(r => r.data.discipline === disc);
+    } else if (kind === 'exam_results') {
+      const allowedExamIds = new Set(records('exams').filter(e => e.data.discipline === disc).map(e => e.id));
+      rows = rows.filter(r => allowedExamIds.has(r.data.exam_id));
+    }
+  }
   const coachNames=new Map();
   return rows.map(r => {
     const output = { id: r.id, data: { ...r.data }, created_at: r.created_at, updated_at: r.updated_at };
@@ -179,10 +197,6 @@ function visible(kind, actor, role) {
       output.data.coach_name=coachNames.get(r.data.coach_id);
     }
     if (role === 'member' && kind === 'classes') delete output.data.member_ids;
-    if (role === 'member' && kind === 'challenge_results') {
-      delete output.data.user_id; delete output.data.note;
-      output.data.participant = `شرکت‌کننده ${r.id}`; output.data.is_me = r.data.user_id === actor.id;
-    }
     return output;
   });
 }
@@ -229,7 +243,7 @@ function validate(kind, raw, actor, role) {
       if (value.length > (field.type === 'textarea' ? 5000 : 1000)) fail(`${field.label} طولانی است`);
       if (field.required && !value) fail(`${field.label} لازم است`);
       if (value && field.type === 'date') {
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0,10) !== value) fail('تاریخ معتبر نیست');
+        value = parseAnyToIso(value);
       }
       if (value && field.type === 'time' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) fail('ساعت معتبر نیست');
       if (field.type === 'select' && !field.options.includes(value)) fail('گزینه معتبر نیست');
@@ -246,8 +260,29 @@ function validate(kind, raw, actor, role) {
     }
     data[key] = value;
   }
+  const disc = role === 'coach' ? coachDisc(actor) : '';
+  if (role === 'coach' && disc) {
+    if (['honours','competitions','classes','challenges','exams'].includes(kind) && data.discipline !== disc) {
+      fail(`مربی فقط مجاز به ثبت اطلاعات در رشتهٔ ${disc} است`, 403);
+    }
+    if (kind === 'monthly_scores') {
+      const target = db.findById(data.user_id);
+      if (!target || (target.discipline || target.style || '') !== disc) {
+        fail(`مربی فقط مجاز به ثبت نمره برای شاگردان رشتهٔ ${disc} است`, 403);
+      }
+    }
+  }
   if (kind === 'coaches' && role === 'coach' && data.coach_id !== actor.id) fail('فقط معرفی خودتان قابل ثبت است',403);
-  if (kind === 'classes' && data.starts_at >= data.ends_at) fail('ساعت پایان باید پس از شروع باشد');
+  if (kind === 'classes') {
+    if (data.starts_at >= data.ends_at) fail('ساعت پایان باید پس از شروع باشد');
+    if (role === 'coach' && data.coach_id !== actor.id) fail('فقط کلاس‌های خودتان قابل ثبت است', 403);
+    for (const mid of data.member_ids) {
+      const mu = db.findById(mid);
+      if ((mu.discipline || mu.style || '') !== data.discipline) {
+        fail(`شاگرد ${mu.full_name} در رشتهٔ ${data.discipline} نیست و نمی‌تواند به این کلاس اضافه شود`);
+      }
+    }
+  }
   if (kind === 'challenges' && data.starts_on > data.ends_on) fail('تاریخ پایان باید پس از شروع باشد');
   const today=new Date().toISOString().slice(0,10);
   if (['honours','attendance'].includes(kind) && data.event_date>today) fail('ثبت نتیجه یا حضور برای تاریخ آینده مجاز نیست');
@@ -259,17 +294,12 @@ function validate(kind, raw, actor, role) {
     const assigned = records('classes').some(r => r.data.coach_id === data.coach_id && r.data.member_ids.includes(actor.id));
     if (!assigned) fail('فقط مربی کلاس خودتان قابل ارزیابی است', 403);
   }
-  if (kind === 'challenge_results') {
-    const c = record(data.challenge_id, 'challenges').data;
-    const u = db.findById(data.user_id);
-    if (c.starts_on>today) fail('چالش هنوز شروع نشده است');
-    if (u.discipline !== c.discipline) fail('رشتهٔ شاگرد و چالش باید یکسان باشد');
-    if (c.exercise !== 'دو' && !Number.isInteger(data.value)) fail('تعداد تکرار باید صحیح باشد');
-  }
   if (kind === 'exam_results') {
     const exam = record(data.exam_id, 'exams').data;
     if (exam.event_date>today)fail('آزمون هنوز برگزار نشده است');
-    if (db.findById(data.user_id).discipline !== exam.discipline) fail('رشتهٔ آزمون و شاگرد باید یکسان باشد');
+    if (role === 'coach' && disc && exam.discipline !== disc) fail(`فقط مجاز به ثبت نمره آزمون رشتهٔ ${disc} هستید`, 403);
+    const student = db.findById(data.user_id);
+    if ((student.discipline || student.style || '') !== exam.discipline) fail('رشتهٔ آزمون و شاگرد باید یکسان باشد');
   }
   if (kind === 'attendance') {
     const c = record(data.class_id, 'classes').data;
@@ -293,6 +323,7 @@ function save(kind, raw, actor, role, id) {
     if (id) {
       old = record(id, kind);
       if (role === 'coach' && kind === 'coaches' && old.data.coach_id !== actor.id) fail('ویرایش معرفی مربی دیگر مجاز نیست',403);
+      if (role === 'coach' && coachDisc(actor) && old.data.discipline && old.data.discipline !== coachDisc(actor)) fail('ویرایش رکورد سایر رشته‌ها مجاز نیست', 403);
       if (role === 'member' && old.user_id !== actor.id) fail('دسترسی مجاز نیست', 403);
       if (kind === 'orders') fail('سفارش پس از ثبت فقط توسط مدیر تعیین وضعیت می‌شود', 409);
     }
@@ -301,7 +332,6 @@ function save(kind, raw, actor, role, id) {
     let slot = null;
     if (kind === 'evaluations') slot = `${actor.id}:${data.coach_id}:${data.year}:${data.month}`;
     if (kind === 'exam_results') slot = `${data.user_id}:${data.exam_id}`;
-    if (kind === 'challenge_results') slot = `${data.user_id}:${data.challenge_id}`;
     if (kind === 'attendance') slot = `${data.user_id}:${data.class_id}:${data.event_date}`;
     if (kind === 'sports') slot = data.title;
     if (kind === 'coaches') slot = `${data.coach_id}:${data.discipline}`;
@@ -435,23 +465,26 @@ function dashboardData(actor, role) {
       rows: allClasses.map(c => ({ id: c.id, label: c.data.title, value: (c.data.member_ids || []).length })).sort((a, b) => b.value - a.value),
     };
   } else if (role === 'coach') {
-    const myClasses = allClasses.filter(c => c.data.coach_id === actor.id);
-    const memberIds = new Set(myClasses.flatMap(c => c.data.member_ids || []));
-    const myMembers = users.filter(u => u.role === 'member' && memberIds.has(u.id));
-    const myProgress = progress.filter(r => memberIds.has(r.user_id));
+    const disc = coachDisc(actor);
+    const myClasses = allClasses.filter(c => c.data.coach_id === actor.id && (!disc || c.data.discipline === disc));
+    const discMembers = users.filter(u => u.role === 'member' && (!disc || (u.discipline || u.style || '') === disc));
+    const classMemberIds = new Set(myClasses.flatMap(c => c.data.member_ids || []));
+    const myMembers = disc ? discMembers : discMembers.filter(u => classMemberIds.has(u.id));
+    const myMemberIds = new Set(myMembers.map(u => u.id));
+    const myProgress = progress.filter(r => myMemberIds.has(r.user_id));
     const myThis = myProgress.filter(r => r.year === j.jy && r.month === j.jm);
     const myPrev = myProgress.filter(r => r.year === prevY && r.month === prevM);
     const evals = records('evaluations').filter(r => r.data.coach_id === actor.id);
     const evalThis = evals.filter(r => r.data.year === j.jy && r.data.month === j.jm);
     const scoreSeries = months.map(([y, m]) => average(myProgress.filter(r => r.year === y && r.month === m).map(r => r.overall)));
     data.metrics = [
-      metric('members', 'شاگردان کلاس‌های من', myMembers.length, SPORTS.map(s => myMembers.filter(u => u.discipline === s).length), null),
-      metric('classes', 'کلاس‌های من', myClasses.length, SPORTS.map(s => myClasses.filter(c => c.data.discipline === s).length), null),
+      metric('members', disc ? `شاگردان ${disc}` : 'شاگردان من', myMembers.length, SPORTS.map(s => myMembers.filter(u => (u.discipline || u.style) === s).length), null),
+      metric('classes', 'زمان‌بندی کلاس‌های من', myClasses.length, SPORTS.map(s => myClasses.filter(c => c.data.discipline === s).length), null),
       metric('score', 'میانگین نمرهٔ شاگردانم', average(myThis.map(r => r.overall)), scoreSeries, trendOf(average(myThis.map(r => r.overall)), average(myPrev.map(r => r.overall)))),
       metric('evals', 'ارزیابی‌های این ماه', evalThis.length, months.map(([y, m]) => evals.filter(r => r.data.year === y && r.data.month === m).length), null),
     ];
     data.chart = {
-      title: 'میانگین نمرهٔ ماهانهٔ شاگردانم', kind: 'scores',
+      title: 'نتایج آزمون‌های ماهانه ولی سالانه و ماه به ماه', kind: 'scores',
       months: months.map(([y, m]) => ({ label: MONTH_NAMES[m - 1], value: average(myProgress.filter(r => r.year === y && r.month === m).map(r => r.overall)) })),
       stats: [
         { value: average(myThis.map(r => r.overall)), label: 'میانگین ماه جاری' },
@@ -460,9 +493,9 @@ function dashboardData(actor, role) {
       ],
     };
     const total = myMembers.length || 1;
-    data.load = SPORTS.map(s => { const count = myMembers.filter(u => u.discipline === s).length; return { label: s, value: count, percent: Math.round(count / total * 100) }; }).filter(r => r.value > 0);
+    data.load = SPORTS.map(s => { const count = myMembers.filter(u => (u.discipline || u.style) === s).length; return { label: s, value: count, percent: Math.round(count / total * 100) }; }).filter(r => r.value > 0);
     data.table = {
-      title: 'کلاس‌های من',
+      title: 'زمان‌بندی کلاس‌های من',
       columns: ['ساعت', 'کلاس', 'رشته', 'شاگردان'],
       rows: myClasses.map(c => [c.data.starts_at || '—', c.data.title, c.data.discipline, String((c.data.member_ids || []).length)]),
     };
@@ -482,17 +515,17 @@ function dashboardData(actor, role) {
     const myThis = mine.filter(r => r.year === j.jy && r.month === j.jm);
     const myPrev = mine.filter(r => r.year === prevY && r.month === prevM);
     const myClasses = allClasses.filter(c => (c.data.member_ids || []).includes(actor.id));
-    const myResults = records('challenge_results').filter(r => r.data.user_id === actor.id);
+    const myExams = records('exam_results').filter(r => r.data.user_id === actor.id);
     const myEvals = records('evaluations').filter(r => r.user_id === actor.id);
     const scoreSeries = months.map(([y, m]) => { const row = mine.find(r => r.year === y && r.month === m); return row ? row.overall : null; });
     data.metrics = [
       metric('score', 'میانگین نمرهٔ من', average(myThis.map(r => r.overall)), scoreSeries, trendOf(average(myThis.map(r => r.overall)), average(myPrev.map(r => r.overall)))),
       metric('sessions', 'جلسات این ماه', myThis.length ? (myThis[0].sessions ?? null) : null, months.map(([y, m]) => { const row = mine.find(r => r.year === y && r.month === m); return row ? (row.sessions ?? null) : null; }), null),
-      metric('challenges', 'نتایج چالش من', myResults.length, null, null),
+      metric('exams', 'آزمون‌های ثبت‌شدهٔ من', myExams.length, null, null),
       metric('evals', 'ارزیابی‌های ثبت‌شدهٔ من', myEvals.length, null, null),
     ];
     data.chart = {
-      title: 'نمرات ماهانهٔ من', kind: 'scores',
+      title: 'نتایج آزمون‌های ماهانه ولی سالانه و ماه به ماه', kind: 'scores',
       months: months.map(([y, m]) => ({ label: MONTH_NAMES[m - 1], value: scoreSeries[months.findIndex(([yy, mm]) => yy === y && mm === m)] })),
       stats: [
         { value: average(myThis.map(r => r.overall)), label: 'نمرهٔ ماه جاری' },
@@ -510,7 +543,7 @@ function dashboardData(actor, role) {
     ].filter(r => r.value !== null && r.value !== undefined) : [];
     data.loadTitle = 'مؤلفه‌های نمرهٔ ماه جاری';
     data.table = {
-      title: 'کلاس‌های من',
+      title: 'زمان‌بندی کلاس‌های من',
       columns: ['ساعت', 'کلاس', 'رشته', 'مربی'],
       rows: myClasses.map(c => [c.data.starts_at || '—', c.data.title, c.data.discipline, nameOf(c.data.coach_id)]),
     };
@@ -530,8 +563,10 @@ function personDetail(actor, role, id) {
   if (!u || !u.verified || !u.active || db.get('SELECT user_id FROM academy_admins WHERE user_id=?', id)) fail('کاربر پیدا نشد', 404);
   if (role === 'member' && id !== actor.id) fail('دسترسی مجاز نیست', 403);
   if (role === 'coach' && id !== actor.id) {
-    const allowed = u.role === 'member' && records('classes').some(r => r.data.coach_id === actor.id && (r.data.member_ids || []).includes(id));
-    if (!allowed) fail('دسترسی مجاز نیست', 403);
+    if (u.role !== 'member') fail('دسترسی مجاز نیست', 403);
+    const disc = coachDisc(actor);
+    const sameDisc = disc ? (u.discipline || u.style || '') === disc : records('classes').some(r => r.data.coach_id === actor.id && (r.data.member_ids || []).includes(id));
+    if (!sameDisc) fail('دسترسی مجاز نیست', 403);
   }
   const j = todayJalali();
   const months = lastMonths(6).map(([y, m]) => {
@@ -539,9 +574,10 @@ function personDetail(actor, role, id) {
     return { label: MONTH_NAMES[m - 1], value: row && row.verified ? db.computeOverall(row) : null };
   });
   const info = [
-    ['رشته', u.discipline], ['جنسیت', u.gender], ['تاریخ تولد', u.birth_date], ['سن', u.age],
+    ['رشته', u.discipline], ['جنسیت', u.gender], ['تاریخ تولد', fmtDateJalali(u.birth_date)], ['سن', u.age],
     ['وزن (کیلوگرم)', u.weight_kg], ['قد (سانتی‌متر)', u.height_cm], ['کمربند', u.belt],
-    ['تلفن', u.phone], ['تاریخ عضویت', u.join_date],
+    ['گروه خونی', u.blood_group], ['سابقه تمرین', u.experience],
+    ['تلفن', u.phone], ['تاریخ عضویت', fmtDateJalali(u.join_date)],
   ].filter(([, v]) => v !== null && v !== undefined && v !== '');
   const detail = { id: u.id, name: u.full_name, role: u.role, discipline: u.discipline || 'ثبت نشده', months, info };
   // Skills tab: the member's current-month score components, or the coach's classes.
@@ -554,7 +590,7 @@ function personDetail(actor, role, id) {
     .filter(r => (role !== 'coach' || r.data.coach_id === actor.id) && (u.role === 'coach' ? r.data.coach_id === id : (r.data.member_ids || []).includes(id)))
     .map(r => ({ title: r.data.title, discipline: r.data.discipline, starts_at: r.data.starts_at, enrolled: (r.data.member_ids || []).length }));
   // Activity tab: the person's own recent audit trail (never other people's).
-  detail.activity = role === 'admin' ? db.all('SELECT action,kind,created_at FROM academy_audit WHERE actor_id=? ORDER BY id DESC LIMIT 10', id) : null;
+  detail.activity = role === 'admin' ? db.all('SELECT action,kind,created_at FROM academy_audit WHERE actor_id=? ORDER BY id DESC LIMIT 10', id).map(a => ({ ...a, created_at_jalali: formatJalaliDateTime(a.created_at) })) : null;
   if (u.role === 'coach') {
     const evals = records('evaluations').filter(r => r.data.coach_id === id);
     detail.classes = detail.classesList.length;
@@ -633,7 +669,7 @@ function mount(app, options) {
   app.get(base+'/config', ctx => {
     const user = auth(ctx), role = roleFor();
     const defs = Object.fromEntries(Object.entries(schema).filter(([k]) => canRead(k,role)).map(([k,v]) => [k,{ ...v, writable:v.write.includes(role) }]));
-    ctx.json({ ok:true, user: {id:user.id,full_name:user.full_name}, role, schema:defs, sports:SPORTS, ...todayJalali(), paymentPortal:paymentPortal() });
+    ctx.json({ ok:true, user: {id:user.id,full_name:user.full_name,discipline:user.discipline||user.style||null}, role, schema:defs, sports:SPORTS, ...todayJalali(), paymentPortal:paymentPortal() });
   });
   app.get(base+'/dashboard', ctx => { const u=auth(ctx); ctx.json({ok:true,dashboard:dashboardData(u,roleFor())}); });
   app.get(base+'/dashboard/person/:id', ctx => {
@@ -648,7 +684,13 @@ function mount(app, options) {
       const coaches = new Set(records('classes').filter(r => r.data.member_ids.includes(user.id)).map(r => r.data.coach_id));
       people = people.filter(p => p.id === user.id || (p.role === 'coach' && coaches.has(p.id)));
       ctx.json({ok:true,people:people.map(p => ({id:p.id,full_name:p.full_name,role:p.role,discipline:p.discipline}))});
-    } else ctx.json({ok:true,people:people.map(db.publicUser)});
+    } else if (role === 'coach') {
+      const disc = coachDisc(user);
+      people = people.filter(p => p.role === 'member' && (!disc || (p.discipline || p.style || '') === disc));
+      ctx.json({ok:true,people:people.map(db.publicUser)});
+    } else {
+      ctx.json({ok:true,people:people.map(db.publicUser)});
+    }
   });
   app.get(base+'/records/:kind',ctx => { const u=auth(ctx); ctx.json({ok:true,records:visible(ctx.params.kind,u,roleFor())}); });
   app.post(base+'/records/:kind',ctx => { mutating(ctx); const u=auth(ctx); ctx.json({ok:true,record:save(ctx.params.kind,ctx.body,u,roleFor())},201); });
@@ -668,22 +710,36 @@ function mount(app, options) {
       return ctx.json({ok:true});
     }
     const r=record(rid,kind);
+    if (role === 'coach' && coachDisc(u) && r.data.discipline && r.data.discipline !== coachDisc(u)) fail('حذف رکورد سایر رشته‌ها مجاز نیست',403);
     if (kind==='invoices' && r.data.status==='تأیید دستی') fail('حذف سابقهٔ پرداخت مجاز نیست',409);
     if (db.get('SELECT record_id FROM academy_links WHERE target_id=?',r.id)) fail('این رکورد در بخش دیگری استفاده شده است',409);
     transaction(() => { db.run('DELETE FROM academy_records WHERE id=?',r.id); db.run('INSERT INTO academy_audit(actor_id,action,record_id,kind,created_at) VALUES (?,?,?,?,?)',u.id,'delete',r.id,kind,db.now()); });
     ctx.json({ok:true});
   });
   app.get(base+'/leaderboard',ctx => {
-    const u=auth(ctx), year=Number(ctx.query.year), month=Number(ctx.query.month), discipline=ctx.query.discipline;
+    const u=auth(ctx), role=roleFor(), year=Number(ctx.query.year), month=Number(ctx.query.month), discipline=ctx.query.discipline;
     if (!Number.isInteger(year)||year<1300||year>1600||!Number.isInteger(month)||month<1||month>12||!SPORTS.includes(discipline)) fail('دوره و رشته را انتخاب کنید');
-    const rows=db.all(`SELECT p.*,u.full_name FROM progress p JOIN users u ON u.id=p.user_id WHERE p.verified=1 AND u.verified=1 AND u.active=1 AND u.role='member' AND u.discipline=? AND p.year=? AND p.month=?`,discipline,year,month)
+    if (role==='coach' && coachDisc(u) && discipline !== coachDisc(u)) fail(`دسترسی مربی فقط به رتبه‌بندی رشتهٔ ${coachDisc(u)} مجاز است`, 403);
+    const rows=db.all(`SELECT p.*,u.full_name FROM progress p JOIN users u ON u.id=p.user_id WHERE p.verified=1 AND u.verified=1 AND u.active=1 AND u.role='member' AND COALESCE(u.discipline,u.style)=? AND p.year=? AND p.month=?`,discipline,year,month)
       .map(r=>({...r,score:db.computeOverall(r)})).filter(r=>r.score!==null).sort((a,b)=>b.score-a.score||a.user_id-b.user_id);
     let rank=0, prev=null;
     const rules=records('discounts').filter(r=>r.data.discipline===discipline&&r.data.year===year&&r.data.month===month);
-    ctx.json({ok:true,source:'نمرهٔ کل ثبت‌شده و تأییدشدهٔ آزمون ماهانه؛ رتبه‌های مساوی مشترک‌اند',rows:rows.map((r,i)=>{
+    const topScore = rows.length ? rows[0].score : 0;
+    ctx.json({ok:true,total_participants:rows.length,top_score:topScore,source:'نمرهٔ کل ثبت‌شده و تأییدشدهٔ آزمون ماهانه؛ رتبه‌های مساوی مشترک‌اند',rows:rows.map((r,i)=>{
       if(prev!==r.score) rank=i+1; prev=r.score;
       const percent=Math.max(0,...rules.filter(rule=>rank<=rule.data.top_rank).map(rule=>rule.data.percent));
-      return {rank,participant:roleFor()==='member'?(r.user_id===u.id?'شما':`ورزشکار ${i+1}`):r.full_name,score:r.score,discount_percent:percent};
+      return {
+        rank,
+        participant:role==='member'?(r.user_id===u.id?'شما':`ورزشکار ${i+1}`):r.full_name,
+        is_me: r.user_id === u.id,
+        score:r.score,
+        endurance:r.endurance,
+        strength:r.strength,
+        technique:r.technique,
+        flexibility:r.flexibility,
+        discipline:r.discipline,
+        discount_percent:percent
+      };
     })});
   });
   if (admin) {
@@ -719,6 +775,94 @@ function mount(app, options) {
       transaction(()=>{db.updateUser(user.id,patch);if(b.password)db.setPassword(user.id,b.password);db.logActivity(actor.id,actor.full_name,'ویرایش حساب توسط مدیر',user.username);});
       ctx.json({ok:true,user:db.publicUser(db.findById(user.id))});
     });
+    app.delete(base+'/users/:id',ctx=>{
+      mutating(ctx); const actor=auth(ctx), uid=parseId(ctx.params.id);
+      if(!uid) fail('شناسه نامعتبر است');
+      const user=db.findById(uid);
+      if(!user || uid===actor.id || db.get('SELECT user_id FROM academy_admins WHERE user_id=?',user.id)) fail('حساب قابل حذف نیست',404);
+      db.deleteMemberCascade(user.id, actor.id);
+      db.run('INSERT INTO academy_audit(actor_id,action,record_id,kind,created_at) VALUES (?,?,?,?,?)',actor.id,'delete_user',uid,user.role,db.now());
+      db.logActivity(actor.id,actor.full_name,'حساب کاربر را حذف کرد',user.username);
+      ctx.json({ok:true});
+    });
+    app.get(base+'/attendance-reports',ctx=>{
+      auth(ctx);
+      const classById = new Map(records('classes').map(c => [c.id, c.data]));
+      const memberById = new Map(db.all('SELECT id, full_name FROM users').map(u => [u.id, u.full_name]));
+      const rows = db.listAttendanceSubmissions({
+        coach_id: ctx.query.coach_id ? parseId(ctx.query.coach_id) : undefined,
+        discipline: ctx.query.discipline ? String(ctx.query.discipline).trim() : undefined,
+        limit: 150
+      }).map(s => ({
+        ...s,
+        class_title: s.class_id ? (classById.get(s.class_id)?.title || null) : null,
+        session_date_jalali: fmtDateJalali(s.session_date),
+        created_at_jalali: formatJalaliDateTime(s.created_at),
+        entries: (s.entries || []).map(e => ({ ...e, full_name: memberById.get(e.user_id) || 'شاگرد' }))
+      }));
+      ctx.json({ok:true,reports:rows});
+    });
+    app.get(base+'/tuition/receipts',ctx=>{
+      auth(ctx);
+      const status=['pending','approved','rejected'].includes(ctx.query.status)?ctx.query.status:undefined;
+      const year=ctx.query.year!==undefined&&ctx.query.year!==''?Number(ctx.query.year):undefined;
+      if(year!==undefined&&(!Number.isInteger(year)||year<1300||year>1600)) fail('سال شمسی معتبر نیست');
+      const month=ctx.query.month!==undefined&&ctx.query.month!==''?Number(ctx.query.month):undefined;
+      if(month!==undefined&&(!Number.isInteger(month)||month<1||month>12)) fail('ماه معتبر نیست');
+      const receipts=db.listTuitionReceipts({status,year,month,limit:200}).map(r=>({
+        ...r,
+        created_at_jalali:formatJalaliDateTime(r.created_at),
+        reviewed_at_jalali:r.reviewed_at?formatJalaliDateTime(r.reviewed_at):null
+      }));
+      const pendingCount=db.get("SELECT COUNT(*) AS c FROM tuition_receipts r JOIN users u ON u.id = r.user_id WHERE r.status = 'pending' AND u.verified = 1").c;
+      ctx.json({ok:true,receipts,pendingCount});
+    });
+    app.get(base+'/tuition/receipts/:id/image',ctx=>{
+      auth(ctx);
+      const id=parseId(ctx.params.id);
+      if(!id) fail('شناسه فیش نامعتبر است');
+      const item=db.getTuitionReceiptImage(id);
+      if(!item) fail('فیش پیدا نشد',404);
+      if(item.buffer) return ctx.binary(item.buffer,item.mime,{etag:item.etag});
+      if(item.dataUrl) return ctx.image(item.dataUrl);
+      fail('تصویر فیش ثبت نشده است',404);
+    });
+    app.post(base+'/tuition/receipts/:id/review',ctx=>{
+      mutating(ctx); const u=auth(ctx), id=parseId(ctx.params.id);
+      if(!id) fail('شناسه فیش نامعتبر است');
+      const b=ctx.body||{};
+      const status=b.status;
+      if(!['approved','rejected'].includes(status)) fail('وضعیت بررسی باید تایید یا رد باشد');
+      const coach_note=b.coach_note?sanitize(String(b.coach_note).trim(),500):'';
+      const updated=db.reviewTuitionReceipt(id,{status,coach_note},u.id);
+      if(!updated) fail('فیش مورد نظر پیدا نشد',404);
+      const member=db.findById(updated.user_id);
+      const periodLabel=`${JALALI_MONTHS[updated.month-1]} ${faNum(updated.year)}`;
+      db.pushNotification(updated.user_id,{
+        type:'tuition_review',
+        title:status==='approved'?`فیش شهریه ${periodLabel} توسط مدیریت تایید شد ✓`:`فیش شهریه ${periodLabel} تایید نشد`,
+        body:coach_note||(status==='approved'?`پرداخت با کد پیگیری ${updated.tracking_code} توسط مدیریت تایید گردید.`:'لطفاً جزئیات فیش را بررسی و مجدداً ارسال کنید.')
+      });
+      db.run('INSERT INTO academy_audit(actor_id,action,record_id,kind,created_at) VALUES (?,?,?,?,?)',u.id,'tuition:'+status,id,'tuition_receipts',db.now());
+      db.logActivity(u.id,u.full_name,status==='approved'?'فیش شهریه را تایید کرد':'فیش شهریه را رد کرد',`${member?member.full_name:'شاگرد'} — ${periodLabel}`);
+      ctx.json({ok:true,receipt:updated});
+    });
+    app.get(base+'/tuition/export',ctx=>{
+      auth(ctx);
+      const j=todayJalali();
+      const year=ctx.query.year!==undefined&&ctx.query.year!==''?Number(ctx.query.year):undefined;
+      if(year!==undefined&&(!Number.isInteger(year)||year<1300||year>1600)) fail('سال شمسی معتبر نیست');
+      const statusLabel={pending:'در انتظار بررسی مدیریت',approved:'تایید شده',rejected:'رد شده'};
+      const csvCell=(c)=>{let s=String(c===null||c===undefined?'':c);if(/^[\s\uFEFF]*[=+\-@]/.test(s))s="'"+s;return `"${s.replace(/"/g,'""')}"`;};
+      const receipts=db.listTuitionReceipts({year,limit:500});
+      const header=['نام شاگرد','رشته','کمربند','سال','ماه','مبلغ (تومان)','۴ رقم کارت','کد پیگیری','وضعیت','یادداشت شاگرد','پاسخ مدیریت','تاریخ ثبت (شمسی)'];
+      const lines=[header.map(csvCell).join(',')];
+      for(const r of receipts){
+        lines.push([r.full_name,r.discipline||'-',r.belt||'-',r.year,JALALI_MONTHS[r.month-1]||r.month,r.amount_toman,r.card_last4||'-',r.tracking_code,statusLabel[r.status]||r.status,r.note||'',r.coach_note||'',formatJalaliDateTime(r.created_at)].map(csvCell).join(','));
+      }
+      ctx.res.setHeader('Content-Disposition',`attachment; filename="tuition-receipts-${year||j.jy}.csv"`);
+      ctx.text('\uFEFF'+lines.join('\r\n'),200,'text/csv; charset=utf-8');
+    });
     app.get(base+'/coach-invites',ctx=>{
       auth(ctx);
       const nowIso=db.now();
@@ -730,7 +874,7 @@ function mount(app, options) {
         LEFT JOIN users creator ON creator.id=ci.created_by
         LEFT JOIN users used ON used.id=ci.used_by
         ORDER BY ci.id DESC LIMIT 100
-      `).map(r=>({ ...r, status:inviteStatus(r,nowIso) }));
+      `).map(r=>({ ...r, status:inviteStatus(r,nowIso), created_at_jalali:formatJalaliDateTime(r.created_at), expires_at_jalali:formatJalaliDateTime(r.expires_at) }));
       const coaches=db.all(`SELECT * FROM users WHERE role='coach' AND id NOT IN (SELECT user_id FROM academy_admins) ORDER BY id DESC`).map(db.publicUser);
       ctx.json({ok:true,invites,coaches});
     });
@@ -761,7 +905,7 @@ function mount(app, options) {
         db.logActivity(actor.id,actor.full_name,'ساخت کد مخصوص دعوت مربی',codePrefix);
         return recId;
       });
-      ctx.json({ok:true,code,invite:{id,code_prefix:codePrefix,label,discipline,created_at:ts,expires_at:expiresAt,used_at:null,revoked_at:null,status:'فعال'}},201);
+      ctx.json({ok:true,code,invite:{id,code_prefix:codePrefix,label,discipline,created_at:ts,created_at_jalali:formatJalaliDateTime(ts),expires_at:expiresAt,expires_at_jalali:formatJalaliDateTime(expiresAt),used_at:null,revoked_at:null,status:'فعال'}},201);
     });
     app.post(base+'/coach-invites/:id/revoke',ctx=>{
       mutating(ctx); const actor=auth(ctx), id=parseId(ctx.params.id);
@@ -789,7 +933,10 @@ function mount(app, options) {
         db.run('INSERT INTO academy_audit(actor_id,action,record_id,kind,created_at) VALUES (?,?,?,?,?)',u.id,'order:'+status,r.id,'orders',db.now());
       });ctx.json({ok:true});
     });
-    app.get(base+'/audit',ctx=>{auth(ctx);ctx.json({ok:true,rows:db.all('SELECT * FROM academy_audit ORDER BY id DESC LIMIT 200')});});
+    app.get(base+'/audit',ctx=>{
+      auth(ctx);
+      ctx.json({ok:true,rows:db.all('SELECT * FROM academy_audit ORDER BY id DESC LIMIT 200').map(r=>({...r,created_at_jalali:formatJalaliDateTime(r.created_at)}))});
+    });
   }
 }
 module.exports={mount,init,save,records,record,adminUser,transaction,ensureBootstrapAdmin,registerCoachWithInvite};

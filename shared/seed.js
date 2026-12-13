@@ -48,6 +48,7 @@ function seedIfEmpty() {
     password: DEMO.coach.password,
     belt: null,
     style: 'کاراته',
+    discipline: 'کاراته',
     experience: null,
     avatar_color: '#e2483d',
     notes: null,

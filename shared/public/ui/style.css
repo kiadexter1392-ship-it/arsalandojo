@@ -98,6 +98,9 @@ a[dir="ltr"] { display: inline-block; direction: ltr; unicode-bidi: isolate; }
 }
 .nav-brand { display: flex; align-items: center; gap: 10px; }
 .nav-brand svg { width: 36px; height: 36px; }
+.nav-brand img.nav-club-logo { width: 40px; height: 40px; border-radius: 50%; object-fit: contain; background: rgba(255,255,255,0.95); padding: 2px; border: 1px solid rgba(212,168,83,0.48); box-shadow: 0 3px 12px rgba(76,29,149,0.14); display: block; }
+.footer-brand img.footer-club-logo { width: 34px; height: 34px; border-radius: 50%; object-fit: contain; background: rgba(255,255,255,0.95); padding: 2px; border: 1px solid rgba(212,168,83,0.45); display: block; }
+.dojo-ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
 .nav-brand-name { font-size: 17px; font-weight: 800; letter-spacing: 1px; color: var(--text); }
 .nav-links { display: flex; gap: 28px; }
 .nav-links a { font-size: 14px; color: var(--text-light); transition: color 0.2s; font-weight: 500; }
@@ -212,7 +215,7 @@ form button[type="submit"]:disabled {
   transform: translateY(-4px);
   box-shadow: 0 8px 40px rgba(212,168,83,0.18);
 }
-.feature-icon { font-size: 32px; margin-bottom: 14px; }
+.feature-icon { font-size: 32px; margin-bottom: 14px; color: var(--purple, #6d28d9); display: inline-flex; align-items: center; justify-content: center; width: 52px; height: 52px; border-radius: 14px; background: rgba(109, 40, 217, 0.10); border: 1px solid rgba(212, 168, 83, 0.35); }
 .feature-card h3 { font-size: 17px; font-weight: 700; margin-bottom: 8px; color: var(--text); }
 .feature-card p { font-size: 14px; color: var(--text-light); }
 
@@ -473,7 +476,7 @@ form button[type="submit"]:disabled {
   transform: translateY(-3px);
   box-shadow: 0 8px 40px rgba(212,168,83,0.18);
 }
-.contact-icon { font-size: 32px; margin-bottom: 12px; }
+.contact-icon { font-size: 32px; margin: 0 auto 12px; color: var(--purple, #6d28d9); display: inline-flex; align-items: center; justify-content: center; width: 54px; height: 54px; border-radius: 16px; background: rgba(109, 40, 217, 0.10); border: 1px solid rgba(212, 168, 83, 0.35); }
 .contact-card h3 { font-size: 16px; font-weight: 700; margin-bottom: 8px; color: var(--text); }
 .contact-card p { font-size: 14px; color: var(--text-light); line-height: 1.8; }
 
@@ -974,4 +977,107 @@ form button[type="submit"]:disabled {
 @media (max-width: 900px), (hover: none) {
   body { background-attachment: scroll; }
 }
+
+/* ══ Landing Jalali Picker & Honours Showcase Strip ══ */
+.form-group .jalali-picker {
+  display: grid;
+  grid-template-columns: 1fr 1.35fr 1.05fr;
+  gap: 6px;
+  width: 100%;
+}
+.form-group .jalali-picker select {
+  padding: 10px 6px;
+  font-size: 13px;
+}
+.honors-showcase-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 22px;
+}
+.honors-scroll-btns {
+  display: flex;
+  gap: 8px;
+}
+.honors-scroll-btn {
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 12px;
+  border: 1px solid var(--amber-glass-border);
+  background: var(--amber-glass);
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--amber-shadow);
+  transition: transform 0.15s ease, border-color 0.2s ease;
+}
+.honors-scroll-btn:hover {
+  border-color: var(--gold);
+  color: var(--gold);
+  transform: translateY(-1px);
+}
+.honors-strip {
+  display: flex;
+  gap: 16px;
+  overflow-x: auto;
+  scroll-behavior: smooth;
+  scroll-snap-type: x mandatory;
+  padding: 4px 2px 14px;
+  scrollbar-width: thin;
+}
+.honors-card {
+  flex: 0 0 min(300px, 82vw);
+  scroll-snap-align: start;
+  background: var(--amber-glass);
+  backdrop-filter: blur(var(--amber-blur));
+  -webkit-backdrop-filter: blur(var(--amber-blur));
+  border: 1px solid var(--amber-glass-border);
+  border-radius: 18px;
+  padding: 18px;
+  box-shadow: var(--amber-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.honors-card-photo {
+  width: 100%;
+  height: 160px;
+  object-fit: cover;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+}
+.honors-card-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--gold-soft);
+  color: #8a641b;
+  border: 1px solid rgba(212,168,83,0.4);
+}
+.honors-card-title {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--text);
+}
+.honors-card-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+.honors-card-note {
+  font-size: 13px;
+  color: var(--text-light);
+  line-height: 1.7;
+}
+
 

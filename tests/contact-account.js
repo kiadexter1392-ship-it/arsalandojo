@@ -12,7 +12,10 @@ const html = fs.readFileSync(path.join(__dirname, '../members/public/index.html'
 const css = fs.readFileSync(path.join(__dirname, '../shared/public/ui/style.css'), 'utf8');
 const dom = new JSDOM(html);
 const doc = dom.window.document;
-assert.match(doc.querySelector('#contact').textContent, /خادم اباد،کوچه لاله چهارم غربی، جنب پلی استیشن فروشی\./);
+assert.match(doc.querySelector('#contact').textContent, /تهران، باغستان، خادم‌آباد، میدان خاتم‌النبیین، جنب فروشگاه ۷/);
+assert.ok(html.includes('https://ble.ir/ArsalanDojosportsacademy'));
+assert.ok(html.includes('@ArsalanDojosportsacademy'));
+assert.ok(html.includes('ui/icons/club-logo.png'));
 assert.ok(!doc.body.textContent.includes('حساب تست'));
 assert.equal(doc.querySelector('#lUser').placeholder, 'نام کاربری');
 for (const link of doc.querySelectorAll('a[href^="tel:"], a[href^="https://ble.ir/"]')) {

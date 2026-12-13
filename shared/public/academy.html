@@ -5,17 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#f3ebff">
   <title>آکادمی ارسلان — خدمات و مدیریت</title>
+  <link rel="icon" type="image/png" href="__ASSET_BASE__/ui/icons/club-logo.png">
   <link rel="preload" href="__ASSET_BASE__/ui/fonts/vazirmatn-arabic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="__ASSET_BASE__/ui/fonts/vazirmatn.css">
   <link rel="stylesheet" href="__ASSET_BASE__/ui/style.css?v=purple-1">
   <link rel="stylesheet" href="__ASSET_BASE__/ui/shell.css?v=purple-1">
-  <link rel="stylesheet" href="__ASSET_BASE__/ui/academy.css?v=purple-1">
+  <link rel="stylesheet" href="__ASSET_BASE__/ui/academy.css?v=purple-2">
 </head>
 <body class="academy-app" data-prefix="__ASSET_BASE__">
   <a class="academy-skip" href="#sectionTitle">رفتن به محتوای پنل</a>
   <header class="academy-header">
     <div class="academy-brand">
-      <span class="academy-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M34 8.5A18.5 18.5 0 1 0 42 28" stroke="currentColor" stroke-width="4" stroke-linecap="round"/><circle cx="24" cy="24" r="4" fill="currentColor"/></svg></span>
+      <span class="academy-mark"><img src="__ASSET_BASE__/ui/icons/club-logo.png" alt="باشگاه ارسلان دوجو"></span>
       <div><span class="academy-wordmark">ارسلان دوجو</span><h1 id="academyTitle">خدمات آکادمی</h1></div>
     </div>
     <div class="academy-header-actions"><a id="backLink" class="academy-back" href="./">بازگشت به پنل <span aria-hidden="true">↗</span></a><button id="sessionExit" class="btn ghost" hidden>خروج مدیر</button></div>
@@ -24,7 +25,7 @@
     <section id="adminLogin" class="academy-login" aria-labelledby="loginTitle" hidden>
       <div class="academy-login-intro">
         <span class="academy-eyebrow">باشگاه ارسلان دوجو</span>
-        <div class="academy-login-art" aria-hidden="true"><svg viewBox="0 0 240 240" fill="none"><circle cx="120" cy="120" r="101" stroke="currentColor" stroke-opacity=".15"/><circle cx="120" cy="120" r="76" stroke="currentColor" stroke-opacity=".25"/><path d="M157 75a60 60 0 1 0 22 58" stroke="currentColor" stroke-width="10" stroke-linecap="round"/><circle cx="120" cy="120" r="12" fill="currentColor"/><path d="m180 57 5 13 13 5-13 5-5 13-5-13-13-5 13-5z" fill="currentColor"/></svg></div>
+        <div class="academy-login-art"><img src="__ASSET_BASE__/ui/icons/club-logo.png" alt="نشان باشگاه ارسلان دوجو"></div>
         <h2>بخش‌های مدیریت آکادمی</h2>
         <p>برنامهٔ کلاس‌ها، پروندهٔ شاگردان، شهریه‌ها و گزارش‌های باشگاه.</p>
         <span class="academy-login-note"><span aria-hidden="true">◇</span> اطلاعات واقعی، دسترسی مشخص</span>
@@ -47,7 +48,7 @@
         <label class="academy-nav-search" for="navSearch"><span>جست‌وجوی بخش‌ها</span><input id="navSearch" type="search" placeholder="مثلاً کلاس، شهریه، آزمون…" autocomplete="off" aria-controls="academyNav"></label>
         <nav id="academyNav" class="academy-nav" aria-label="بخش‌های آکادمی"></nav>
         <p id="navEmpty" class="academy-nav-empty" role="status" hidden>بخشی با این نام پیدا نشد.</p>
-        <div class="academy-sidebar-foot"><span class="academy-small-mark" aria-hidden="true">◌</span><p>باشگاه ارسلان دوجو<br><span>کلاس‌ها و سوابق</span></p></div>
+        <div class="academy-sidebar-foot"><img src="__ASSET_BASE__/ui/icons/club-logo.png" alt="ارسلان دوجو" class="academy-foot-logo"><p>باشگاه ارسلان دوجو<br><span>کلاس‌ها و سوابق</span></p></div>
       </aside>
       <div class="academy-workspace">
         <section class="academy-welcome" aria-labelledby="welcome">
@@ -67,6 +68,7 @@
   <dialog id="recordDialog" aria-labelledby="formTitle">
     <form id="recordForm"><div class="academy-dialog-head"><div><span class="academy-eyebrow">اطلاعات آکادمی</span><h2 id="formTitle">ثبت اطلاعات</h2></div><button id="closeDialog" type="button" class="btn ghost" aria-label="بستن">✕</button></div><div id="formFields" class="academy-form-grid"></div><p id="formError" role="alert" class="academy-error"></p><div class="academy-dialog-foot"><span>پیش از ذخیره، اطلاعات را بررسی کنید.</span><button id="saveRecord" class="btn primary" type="submit">ذخیره اطلاعات</button></div></form>
   </dialog>
-  <script src="__ASSET_BASE__/ui/academy.js?v=services-roles-2"></script>
+  <script src="__ASSET_BASE__/ui/jalali.browser.js?v=jalali-2"></script>
+  <script src="__ASSET_BASE__/ui/academy.js?v=services-roles-3"></script>
 </body>
 </html>

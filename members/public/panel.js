@@ -15,10 +15,10 @@
   const TITLES = {
     home: 'خانه',
     plans: 'تمرینات من',
-    progress: 'جدول پیشرفت من',
+    progress: 'نتایج آزمون‌های ماهانه ولی سالانه و ماه به ماه',
     news: 'اطلاعیه‌ها و اعلان‌ها',
-    payment: 'پرداخت شهریه',
-    support: 'پشتیبانی',
+    payment: 'ارسال فیش واریزی و شهریه',
+    support: 'پشتیبانی و نشانی باشگاه',
     profile: 'پروفایل من'
   };
 
@@ -39,7 +39,7 @@
         if (homeBox) {
           homeBox.innerHTML = `
             <div class="card pad-lg center" style="text-align:center;padding:28px 20px">
-              <div style="font-size:32px;margin-bottom:8px">📡</div>
+              <div style="margin-bottom:8px;color:var(--purple)">${UI.svg('bell', 32)}</div>
               <h3 style="margin-bottom:8px">اتصال اینترنت برقرار نیست</h3>
               <p class="muted" style="margin-bottom:16px">برای دریافت اطلاعات حساب کاربری خود به اینترنت نیاز دارید. اطلاعات عمومی باشگاه و شهریه‌ها در صفحه اصلی ذخیره شده است.</p>
               <div class="row center wrap" style="gap:10px">
@@ -108,7 +108,7 @@
   }
 
   const loadingHTML = () => '<div class="card center" style="padding:40px"><span class="loader"></span></div>';
-  const emptyHTML = (t, icon = '🗂') => `<div class="empty"><span class="big">${icon}</span>${esc(t)}</div>`;
+  const emptyHTML = (t, icon = UI.svg('plans', 34)) => `<div class="empty"><span class="big">${icon}</span>${esc(t)}</div>`;
 
   async function switchView(view) {
     state.view = view;
@@ -161,7 +161,7 @@
             <div class="row" style="gap:14px">
               ${avatar(ME, 'lg')}
               <div>
-                <div class="bold" style="font-size:19px">سلام ${esc(ME.full_name)} 🥋</div>
+                <div class="bold" style="font-size:19px">سلام ${esc(ME.full_name)}</div>
                 <div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">
                   ${ME.belt ? `<span class="badge gold">کمربند ${esc(ME.belt)}</span>` : '<span class="badge">کمربند ثبت نشده</span>'}
                   ${ME.style ? `<span class="badge blue">${esc(ME.style)}</span>` : ''}
@@ -170,9 +170,10 @@
                 </div>
               </div>
             </div>
-            <div class="row" style="gap:10px">
+            <div class="row wrap" style="gap:10px">
               <button class="btn primary" data-goto="plans">تمرینات من (${fa(open.length)})</button>
-              <button class="btn ghost" data-goto="progress">جدول پیشرفت</button>
+              <button class="btn ghost" data-goto="progress">نتایج آزمون‌ها</button>
+              <a class="btn ghost" id="homeBaleBtn" href="https://ble.ir/ArsalanDojosportsacademy" target="_blank" rel="noopener noreferrer">${UI.svg('bale', 16)} کانال بله باشگاه</a>
             </div>
           </div>
         </div>
@@ -218,9 +219,9 @@
           </section>
           <section class="card member-news-card">
             <div class="card-head"><div><div class="member-eyebrow">اخبار باشگاه</div><div class="card-title">اطلاعیه‌های باشگاه</div></div><button class="btn sm ghost" data-goto="news">همه ←</button></div>
-            ${ann.announcements.slice(0, 4).map((a) => `<div class="list-item" style="cursor:pointer" data-open-ann="${a.id}"><div class="grow"><div class="title">${a.pinned ? '📌 ' : ''}${esc(a.title)} ${a.read ? '' : '<span class="badge red">جدید</span>'}</div><div class="tiny">${esc(a.category)} · ${J.timeAgo(a.created_at)}</div></div></div>`).join('') || emptyHTML('اطلاعیه‌ای نیست', '✦')}
+            ${ann.announcements.slice(0, 4).map((a) => `<div class="list-item" style="cursor:pointer" data-open-ann="${a.id}"><div class="grow"><div class="title">${a.pinned ? UI.svg('announcements', 14) + ' ' : ''}${esc(a.title)} ${a.read ? '' : '<span class="badge red">جدید</span>'}</div><div class="tiny">${esc(a.category)} · ${J.timeAgo(a.created_at)}</div></div></div>`).join('') || emptyHTML('اطلاعیه‌ای نیست', UI.svg('announcements', 32))}
           </section>
-          <section class="card member-progress-card"><div class="card-head"><div><div class="member-eyebrow">عملکرد فردی</div><div class="card-title">آخرین ثبت پیشرفت</div></div><button class="btn sm ghost" data-goto="progress">جدول پیشرفت ←</button></div>${last ? metricBars(last) : emptyHTML('مربی هنوز جدولی برای تو پر نکرده است', '▦')}</section>
+          <section class="card member-progress-card"><div class="card-head"><div><div class="member-eyebrow">عملکرد فردی</div><div class="card-title">آخرین ثبت پیشرفت</div></div><button class="btn sm ghost" data-goto="progress">نتایج آزمون‌ها ←</button></div>${last ? metricBars(last) : emptyHTML('مربی هنوز جدولی برای تو پر نکرده است', UI.svg('chart', 32))}</section>
         </div>
       </div>`;
 
@@ -265,7 +266,7 @@
     const chart = box.querySelector('#homeChart');
     function drawChart() {
       const points = series.slice(-Number(box.querySelector('#homeChartRange').value));
-      chart.innerHTML = points.length ? `<div class="member-chart-plot" role="img" aria-label="نمره‌های ثبت‌شده: ${points.map(p => `${esc(J.MONTHS[p.month-1])} ${fa(p.year)}: ${fa(p.overall)}`).join('، ')}">${points.map(p => `<div class="member-chart-col"><span>${fa(p.overall)}</span><div class="member-chart-track"><i style="height:${Math.max(0, Math.min(100, p.overall))}%"></i></div><small>${esc(J.MONTHS[p.month-1])}<br>${fa(p.year)}</small></div>`).join('')}</div>` : emptyHTML('هنوز نمره‌ای توسط مربی ثبت نشده است', '📊');
+      chart.innerHTML = points.length ? `<div class="member-chart-plot" role="img" aria-label="نمره‌های ثبت‌شده: ${points.map(p => `${esc(J.MONTHS[p.month-1])} ${fa(p.year)}: ${fa(p.overall)}`).join('، ')}">${points.map(p => `<div class="member-chart-col"><span>${fa(p.overall)}</span><div class="member-chart-track"><i style="height:${Math.max(0, Math.min(100, p.overall))}%"></i></div><small>${esc(J.MONTHS[p.month-1])}<br>${fa(p.year)}</small></div>`).join('')}</div>` : emptyHTML('هنوز نمره‌ای توسط مربی ثبت نشده است', UI.svg('chart', 32));
     }
     box.querySelector('#homeChartRange').addEventListener('change', drawChart);
     drawChart();
@@ -335,13 +336,13 @@
           <div class="card-head">
             <div class="card-title"><span class="dot"></span> تمرین‌های باز <span class="badge red">${fa(open.length)}</span></div>
           </div>
-          ${open.length ? `<div class="stack">${open.map((p) => planCard(p)).join('')}</div>` : emptyHTML('همه تمرین‌ها را انجام داده‌ای!', '🏆')}
+          ${open.length ? `<div class="stack">${open.map((p) => planCard(p)).join('')}</div>` : emptyHTML('همه تمرین‌ها را انجام داده‌ای!', UI.svg('trophy', 34))}
         </div>
         <div class="card">
           <div class="card-head">
             <div class="card-title"><span class="dot" style="background:var(--green);box-shadow:0 0 10px var(--green)"></span> تکمیل‌شده‌ها <span class="badge green">${fa(done.length)}</span></div>
           </div>
-          ${done.length ? `<div class="stack">${done.map((p) => planCard(p)).join('')}</div>` : emptyHTML('هنوز تمرینی تکمیل نکرده‌ای', '⚑')}
+          ${done.length ? `<div class="stack">${done.map((p) => planCard(p)).join('')}</div>` : emptyHTML('هنوز تمرینی تکمیل نکرده‌ای', UI.svg('plans', 34))}
         </div>
       </div>`;
 
@@ -459,14 +460,14 @@
 
         <div id="progressAnalyticsSlot">
           <div class="card member-progress-dashboard">
-            <div class="card-head wrap"><div><div class="card-title">نمودار پیشرفت ماهانه</div><p class="tiny">فقط نمره‌های ثبت‌شده توسط مربی نمایش داده می‌شوند.</p></div></div>
-            ${filled.length ? `<div class="member-progress-chart" role="list" aria-label="نمره‌های واقعی ماهانه">${overallRow.map((score, i) => score === null || score === undefined ? '' : `<div class="member-progress-column" role="listitem" aria-label="${esc(J.MONTHS[i])}: ${fa(score)} از ۱۰۰"><span>${fa(score)}</span><div class="member-progress-track"><i style="height:${Math.max(0, Math.min(100, Number(score)))}%"></i></div><small>${esc(J.MONTHS[i])}</small></div>`).join('')}</div>` : emptyHTML('نمره‌ای برای این سال ثبت نشده است', '📊')}
+            <div class="card-head wrap"><div><div class="card-title">نتایج آزمون‌های ماهانه ولی سالانه و ماه به ماه</div><p class="tiny">فقط نمره‌های ثبت‌شده توسط مربی نمایش داده می‌شوند.</p></div></div>
+            ${filled.length ? `<div class="member-progress-chart" role="list" aria-label="نمره‌های واقعی ماهانه">${overallRow.map((score, i) => score === null || score === undefined ? '' : `<div class="member-progress-column" role="listitem" aria-label="${esc(J.MONTHS[i])}: ${fa(score)} از ۱۰۰"><span>${fa(score)}</span><div class="member-progress-track"><i style="height:${Math.max(0, Math.min(100, Number(score)))}%"></i></div><small>${esc(J.MONTHS[i])}</small></div>`).join('')}</div>` : emptyHTML('نمره‌ای برای این سال ثبت نشده است', UI.svg('chart', 34))}
           </div>
         </div>
 
         <div class="card">
           <div class="card-head wrap">
-            <div class="card-title"><span class="dot"></span> جدول ماهانه پیشرفت</div>
+            <div class="card-title"><span class="dot"></span> جدول نتایج آزمون‌های ماهانه ولی سالانه و ماه به ماه</div>
             <div class="row" style="gap:8px">
               <select id="yearSel" style="width:130px">${years.map((y) => `<option value="${y}" ${y === state.year ? 'selected' : ''}>سال ${fa(y)}</option>`).join('')}</select>
               <button class="btn sm" id="selfBtn">ثبت خودارزیابی</button>
@@ -504,10 +505,26 @@
           <p class="tiny" style="margin-top:10px">این جدول توسط مربی پر می‌شود. اگر فکر می‌کنی عددی درست نیست، با خودارزیابی به مربی اطلاع بده.</p>
         </div>
 
+        ${Array.isArray(d.examItemScores) && d.examItemScores.length ? `
+          <div class="card">
+            <div class="card-head"><div class="card-title"><span class="dot" style="background:var(--purple,#6d28d9)"></span> آیتم‌های اختصاصی آزمون مربی</div></div>
+            <div class="table-wrap"><table class="data compact">
+              <thead><tr><th>ماه</th><th>نام آیتم</th><th>نمره / مقدار</th><th>یادداشت</th></tr></thead>
+              <tbody>
+                ${d.examItemScores.map((s) => `<tr>
+                  <td>${esc(J.MONTHS[(s.month || 1) - 1] || s.month)} ${fa(s.year)}</td>
+                  <td class="bold">${esc(s.item_title)}</td>
+                  <td><span class="badge gold">${fa(s.score)} ${esc(s.unit || '')}</span></td>
+                  <td class="tiny">${esc(s.note || '—')}</td>
+                </tr>`).join('')}
+              </tbody>
+            </table></div>
+          </div>` : ''}
+
         <div class="card">
           <div class="card-head"><div class="card-title">سوابق تمرین و دستاوردهای شخصی</div></div>
           <p class="tiny">این یادداشت‌ها فقط در حساب سایت شما ذخیره می‌شوند و از نمره‌های مربی جدا هستند.</p>
-          ${personalLogs ? `<form id="progressLogForm" class="stack"><label class="field">نوع ثبت<select name="category"><option value="workout">تمرین</option><option value="milestone">دستاورد</option></select></label><label class="field">عنوان<input name="title" maxlength="120" required></label><div class="grid-3"><label class="field">مدت (دقیقه، اختیاری)<input type="number" name="duration" min="0" max="1440"></label><label class="field">وزن (کیلوگرم، اختیاری)<input type="number" name="weight" min="10" max="400" step="0.1"></label><label class="field">آمادگی از ۱۰۰ (اختیاری)<input type="number" name="readiness" min="0" max="100"></label></div><label class="field">یادداشت<textarea name="note" maxlength="1000"></textarea></label><button class="btn primary" type="submit">ثبت سابقه</button><p id="progressLogError" role="alert"></p></form><div class="member-personal-logs">${personalLogs.logs.length ? personalLogs.logs.map(log=>`<div class="list-item"><div class="grow"><b>${esc(log.title)}</b><div class="tiny">${log.category==='workout'?'تمرین':'دستاورد'} · ${J.timeAgo(log.created_at)}${log.duration===null?'':' · '+fa(log.duration)+' دقیقه'}${log.weight===null?'':' · '+fa(log.weight)+' کیلوگرم'}${log.readiness===null?'':' · آمادگی '+fa(log.readiness)+'/۱۰۰'}</div>${log.note?`<p>${esc(log.note)}</p>`:''}</div><button type="button" class="btn sm ghost" data-delete-log="${log.id}">حذف</button></div>`).join('') : emptyHTML('هنوز سابقه‌ای ثبت نشده است.', '✎')}</div>` : '<p class="hint">برای مشاهده و ثبت سوابق شخصی ورود مستقیم لازم است.</p>'}
+          ${personalLogs ? `<form id="progressLogForm" class="stack"><label class="field">نوع ثبت<select name="category"><option value="workout">تمرین</option><option value="milestone">دستاورد</option></select></label><label class="field">عنوان<input name="title" maxlength="120" required></label><div class="grid-3"><label class="field">مدت (دقیقه، اختیاری)<input type="number" name="duration" min="0" max="1440"></label><label class="field">وزن (کیلوگرم، اختیاری)<input type="number" name="weight" min="10" max="400" step="0.1"></label><label class="field">آمادگی از ۱۰۰ (اختیاری)<input type="number" name="readiness" min="0" max="100"></label></div><label class="field">یادداشت<textarea name="note" maxlength="1000"></textarea></label><button class="btn primary" type="submit">ثبت سابقه</button><p id="progressLogError" role="alert"></p></form><div class="member-personal-logs">${personalLogs.logs.length ? personalLogs.logs.map(log=>`<div class="list-item"><div class="grow"><b>${esc(log.title)}</b><div class="tiny">${log.category==='workout'?'تمرین':'دستاورد'} · ${J.timeAgo(log.created_at)}${log.duration===null?'':' · '+fa(log.duration)+' دقیقه'}${log.weight===null?'':' · '+fa(log.weight)+' کیلوگرم'}${log.readiness===null?'':' · آمادگی '+fa(log.readiness)+'/۱۰۰'}</div>${log.note?`<p>${esc(log.note)}</p>`:''}</div><button type="button" class="btn sm ghost" data-delete-log="${log.id}">حذف</button></div>`).join('') : emptyHTML('هنوز سابقه‌ای ثبت نشده است.', UI.svg('edit', 30))}</div>` : '<p class="hint">برای مشاهده و ثبت سوابق شخصی ورود مستقیم لازم است.</p>'}
         </div>
         <div class="split">
           <div class="card">
@@ -516,7 +533,7 @@
               <div class="list-item"><div class="grow">
                 <div class="title">${esc(J.MONTHS[k - 1])} ${fa(state.year)}</div>
                 <div class="small muted">${esc(p[k].note)}</div>
-              </div></div>` : '')).join('') || emptyHTML('یادداشتی ثبت نشده', '✎') : emptyHTML('جدولی پر نشده است', '▦')}
+              </div></div>` : '')).join('') || emptyHTML('یادداشتی ثبت نشده', UI.svg('edit', 30)) : emptyHTML('جدولی پر نشده است', UI.svg('chart', 30))}
           </div>
 
           <div class="card">
@@ -627,7 +644,7 @@
       target.innerHTML = d.announcements.length ? d.announcements.map((a) => `
         <div class="card" style="background:var(--bg-2);margin-bottom:12px">
           <div class="row between wrap" style="gap:8px">
-            <div class="bold">${a.pinned ? '📌 ' : ''}${esc(a.title)}</div>
+            <div class="bold">${a.pinned ? UI.svg('announcements', 15) + ' ' : ''}${esc(a.title)}</div>
             <div class="row" style="gap:6px">
               <span class="badge blue">${esc(a.category)}</span>
               <span class="badge dark">${J.formatJalali(a.created_at)}</span>
@@ -636,7 +653,7 @@
           </div>
           <div class="small muted" style="margin-top:10px;white-space:pre-line">${esc(a.body)}</div>
           <div class="tiny" style="margin-top:8px">${a.author ? 'از طرف: ' + esc(a.author) : ''}</div>
-        </div>`).join('') : emptyHTML('اطلاعیه‌ای منتشر نشده است', '✦');
+        </div>`).join('') : emptyHTML('اطلاعیه‌ای منتشر نشده است', UI.svg('announcements', 32));
 
       const cnt = document.getElementById('cntNews');
       const unread = d.announcements.filter((a) => !a.read).length;
@@ -654,7 +671,7 @@
               <span class="tiny nowrap">${J.timeAgo(n.created_at)}</span>
               ${n.read ? '' : `<button type="button" class="btn sm ghost" data-inbox-read="${n.id}">خوانده شد</button>`}
             </div>`;
-        }).join('') : emptyHTML('اعلانی نداری', '🔔'));
+        }).join('') : emptyHTML('اعلانی نداری', UI.svg('bell', 32)));
       target.querySelector('#inboxMarkAllBtn')?.addEventListener('click', async () => {
         await api('/api/notifications/read', { method: 'POST' });
         await pollBell();
@@ -706,7 +723,7 @@
       <div class="stack">
         <div class="card">
           <div class="card-head">
-            <div class="card-title"><span class="dot" style="background:var(--gold);box-shadow:0 0 10px var(--gold)"></span> 💳 شماره کارت‌های شهریه</div>
+            <div class="card-title"><span class="dot" style="background:var(--gold);box-shadow:0 0 10px var(--gold)"></span> ${UI.svg('card', 18)} شماره کارت‌های شهریه</div>
           </div>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px">
             ${paymentData.cards.map(function (c) {
@@ -716,7 +733,7 @@
                   esc(c.number.replace(/(.{4})/g, '$1 ').trim()) +
                 '</div>' +
                 '<div class="tuition-bank-holder">' + esc(c.holder) + '</div>' +
-                '<button class="btn sm ghost" data-copy="' + esc(c.number) + '">📋 کپی شماره کارت</button>' +
+                '<button class="btn sm ghost" data-copy="' + esc(c.number) + '">کپی شماره کارت</button>' +
               '</div>';
             }).join('')}
           </div>
@@ -726,7 +743,7 @@
 
         <div class="card">
           <div class="card-head">
-            <div class="card-title"><span class="dot"></span> 📋 تعرفه شهریه ماهانه</div>
+            <div class="card-title"><span class="dot"></span> ${UI.svg('plans', 18)} تعرفه شهریه ماهانه</div>
           </div>
           <div class="table-wrap">
             <table class="data">
@@ -737,18 +754,18 @@
                   return '<tr>' +
                     '<td class="bold">' + esc(p.discipline) + '</td>' +
                     '<td><span class="badge gold">' + esc(p.price) + '</span></td>' +
-                    '<td><button type="button" class="btn sm primary" data-pick-fee="' + toman + '">ثبت فیش در سایت</button></td>' +
+                    '<td><button type="button" class="btn sm primary" data-pick-fee="' + toman + '">ارسال فیش واریزی</button></td>' +
                   '</tr>';
                 }).join('')}
               </tbody>
             </table>
           </div>
-          <p class="tiny" style="margin-top:12px">پس از واریز شهریه می‌توانید فیش را همین‌جا ثبت کنید یا در پیام‌رسان بله بفرستید.</p>
+          <p class="tiny" style="margin-top:12px">پس از واریز شهریه می‌توانید فیش واریزی را همین‌جا ثبت کنید تا برای مدیریت ارسال شود یا در <a href="https://ble.ir/ArsalanDojosportsacademy" target="_blank" rel="noopener noreferrer" class="en" style="color:var(--gold);font-weight:700">@ArsalanDojosportsacademy</a> پیگیری نمایید.</p>
         </div>
 
         <div class="card">
           <div class="card-head">
-            <div class="card-title"><span class="dot" style="background:var(--blue);box-shadow:0 0 10px var(--blue)"></span> ❓ سوالات متداول</div>
+            <div class="card-title"><span class="dot" style="background:var(--blue);box-shadow:0 0 10px var(--blue)"></span> ${UI.svg('help', 18)} سوالات متداول</div>
           </div>
           <div id="panelFaq">
             ${(faqData.faqs || []).map(function (f, i) {
@@ -813,29 +830,34 @@
       <div class="stack">
         <div class="card">
           <div class="card-head">
-            <div class="card-title"><span class="dot" style="background:var(--green);box-shadow:0 0 10px var(--green)"></span> 📞 راه‌های ارتباطی</div>
+            <div class="card-title"><span class="dot" style="background:var(--green);box-shadow:0 0 10px var(--green)"></span> ${UI.svg('phone', 18)} راه‌های ارتباطی و نشانی باشگاه</div>
           </div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px, 100%),1fr));gap:16px">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px, 100%),1fr));gap:16px">
             <div style="text-align:center;padding:24px;background:var(--bg-2);border-radius:16px;border:1px solid var(--line)">
-              <div style="font-size:36px;margin-bottom:12px">📱</div>
-              <h4 style="margin:0 0 8px">پیام‌رسان بله</h4>
-              <p class="muted small" style="margin:0 0 14px">پاسخگویی مستقیم در پیام‌رسان</p>
-              <a href="https://ble.ir/+989016399804" target="_blank" class="btn primary">باز کردن بله</a>
-              <div class="en tiny" style="margin-top:10px;color:var(--gold)">+989016399804</div>
+              <div style="margin-bottom:12px;color:var(--purple)">${UI.svg('bale', 34)}</div>
+              <h4 style="margin:0 0 8px">کانال رسمی بله باشگاه</h4>
+              <p class="muted small" style="margin:0 0 14px">عضویت در کانال رسمی باشگاه ارسلان دوجو</p>
+              <a href="https://ble.ir/ArsalanDojosportsacademy" target="_blank" rel="noopener noreferrer" class="btn primary">باز کردن کانال بله</a>
+              <div class="en tiny" style="margin-top:10px;color:var(--gold)">@ArsalanDojosportsacademy</div>
             </div>
             <div style="text-align:center;padding:24px;background:var(--bg-2);border-radius:16px;border:1px solid var(--line)">
-              <div style="font-size:36px;margin-bottom:12px">📞</div>
+              <div style="margin-bottom:12px;color:var(--purple)">${UI.svg('phone', 34)}</div>
               <h4 style="margin:0 0 8px">تماس تلفنی</h4>
               <p class="muted small" style="margin:0 0 14px">تماس مستقیم با باشگاه</p>
               <a href="tel:+989016399804" class="btn ghost">تماس بگیرید</a>
               <div class="en tiny" style="margin-top:10px;color:var(--gold)">+989016399804</div>
+            </div>
+            <div style="text-align:center;padding:24px;background:var(--bg-2);border-radius:16px;border:1px solid var(--line)">
+              <div style="margin-bottom:12px;color:var(--purple)">${UI.svg('pin', 34)}</div>
+              <h4 style="margin:0 0 8px">نشانی باشگاه</h4>
+              <p class="muted small" style="margin:0;line-height:1.85">تهران، باغستان، خادم‌آباد، میدان خاتم‌النبیین، جنب فروشگاه ۷</p>
             </div>
           </div>
         </div>
 
         <div class="card">
           <div class="card-head">
-            <div class="card-title"><span class="dot" style="background:var(--blue);box-shadow:0 0 10px var(--blue)"></span> ❓ سوالات متداول</div>
+            <div class="card-title"><span class="dot" style="background:var(--blue);box-shadow:0 0 10px var(--blue)"></span> ${UI.svg('help', 18)} سوالات متداول</div>
           </div>
           <div id="supportFaq">
             ${(faqData.faqs || []).map(function (f, i) {
@@ -905,7 +927,7 @@
               </div>
             </div>
             <div class="grid-2">
-              <div class="field"><label for="pBirthDate">تاریخ دقیق تولد (شمسی)</label><input id="pBirthDate" name="birth_date" class="en" dir="ltr" placeholder="۱۳۹۰/۰۵/۲۱" maxlength="10" value="${esc(UI.birthDateValue(ME.birth_date))}"></div>
+              <div class="field"><label for="pBirthDate">تاریخ دقیق تولد (شمسی)</label><div id="pBirthDateWrap"></div><input id="pBirthDate" name="birth_date" class="en" dir="ltr" placeholder="۱۳۹۰/۰۵/۲۱" maxlength="10" value="${esc(UI.birthDateValue(ME.birth_date))}"></div>
               <div class="field"><label for="pBloodGroup">گروه خونی</label><select id="pBloodGroup" name="blood_group" dir="ltr"><option value="">نامشخص</option>${UI.BLOOD_GROUPS.map(group => `<option ${ME.blood_group === group ? 'selected' : ''}>${group}</option>`).join('')}</select></div>
             </div>
             <div class="grid-2">
@@ -963,6 +985,23 @@
           <div id="profilePwaSlot"></div>
         </div>
       </div>`;
+
+    const pBirthWrap = box.querySelector('#pBirthDateWrap');
+    const pBirthInp = box.querySelector('#pBirthDate');
+    if (pBirthWrap && pBirthInp && UI.renderJalaliPicker) {
+      pBirthWrap.innerHTML = UI.renderJalaliPicker('_profile_birth_jalali', ME.birth_date || '', { minYear: 1320 });
+      const jpHidden = pBirthWrap.querySelector('input[name="_profile_birth_jalali"]');
+      if (jpHidden) jpHidden.removeAttribute('name');
+      UI.bindJalaliPickers(pBirthWrap);
+      pBirthWrap.addEventListener('change', () => {
+        const y = pBirthWrap.querySelector('.jp-year')?.value;
+        const m = pBirthWrap.querySelector('.jp-month')?.value;
+        const d = pBirthWrap.querySelector('.jp-day')?.value;
+        if (y && m && d) {
+          pBirthInp.value = `${y}/${String(m).padStart(2, '0')}/${String(d).padStart(2, '0')}`;
+        }
+      });
+    }
 
     if (window.MemberExtras) {
       window.MemberExtras.renderPwaCard(box.querySelector('#profilePwaSlot'), { alwaysShowIfEligible: true });
@@ -1215,7 +1254,7 @@
           <div class="grow"><div class="title">${esc(n.title)}</div>${n.body ? `<div class="tiny">${esc(n.body)}</div>` : ''}</div>
           <span class="tiny nowrap">${J.timeAgo(n.created_at)}</span>
         </div>`;
-      }).join('') : emptyHTML('اعلانی نداری', '🔔')}</div>`,
+      }).join('') : emptyHTML('اعلانی نداری', UI.svg('bell', 32))}</div>`,
       actions: [
         ...(d.unread ? [{
           label: 'همه را خواندم ✓',

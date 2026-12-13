@@ -21,6 +21,7 @@ body.coach-login {
   border-bottom: 1px solid var(--purple-border, rgba(124, 58, 237, 0.24));
 }
 .coach-login-nav .nav-brand small { display: block; font-size: 12px; color: var(--muted); }
+.club-nav-logo { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; background: #fff; border: 1px solid rgba(212,168,83,.4); flex: none; }
 .coach-login-main {
   width: 100%;
   max-width: 1200px;
@@ -51,7 +52,8 @@ body.coach-login {
   box-shadow: 0 16px 56px rgba(76, 29, 149, 0.14);
 }
 .coach-login-card h2 { font-size: 24px; margin-bottom: 28px; text-align: center; }
-.coach-login-mark { display: block; text-align: center; color: var(--gold); font-size: 38px; margin-bottom: 12px; }
+.coach-login-mark { display: block; text-align: center; margin-bottom: 12px; }
+.coach-login-mark img { width: 72px; height: 72px; border-radius: 50%; object-fit: cover; display: block; margin: 0 auto; background: #fff; box-shadow: 0 6px 20px rgba(146,112,53,.16); }
 .coach-login-card form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
 .coach-login-card .form-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
 .coach-login-card input { background: #fff; min-height: 48px; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }

@@ -102,6 +102,27 @@
     return faNum(`${j.jy}/${p(j.jm)}/${p(j.jd)}`);
   }
 
+  function jalaliMonthLength(jy, jm) {
+    if (jm <= 6) return 31;
+    if (jm <= 11) return 30;
+    return jalCal(jy).leap === 0 ? 30 : 29;
+  }
+
+  function parseAnyToIso(raw) {
+    const s = enNum(String(raw || '').trim());
+    if (!s) return '';
+    const m = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+    if (!m) return '';
+    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    const p = (n) => String(n).padStart(2, '0');
+    if (y >= 1200 && y <= 1600) return toGregorianISO(y, mo, d);
+    return `${y}-${p(mo)}-${p(d)}`;
+  }
+
+  function formatDateTime(input) {
+    return formatJalali(input, true);
+  }
+
   function timeAgo(input) {
     if (!input) return '—';
     const diff = Date.now() - new Date(input).getTime();
@@ -116,5 +137,8 @@
     return formatShort(input);
   }
 
-  root.Jalali = { MONTHS, toJalali, toGregorianISO, faNum, enNum, formatJalali, formatShort, timeAgo };
+  root.Jalali = {
+    MONTHS, toJalali, toGregorianISO, jalaliMonthLength, parseAnyToIso,
+    faNum, enNum, formatJalali, formatShort, formatDateTime, timeAgo
+  };
 }(window));

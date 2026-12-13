@@ -27,7 +27,10 @@ const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
     ARSLAN_DB: path.join(dir, 'test.db'),
     PORT: String(await freePort()),
     COACH_PORT: String(await freePort()),
-    MEMBER_PORT: String(await freePort())
+    MEMBER_PORT: String(await freePort()),
+    ADMIN_USERNAME: 'care_admin',
+    ADMIN_PASSWORD: 'CareAdminPass#2026',
+    ADMIN_NAME: 'مدیر باشگاه'
   };
 
   const child = spawn(process.execPath, ['start.js'], {
@@ -53,10 +56,10 @@ const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
       child.once('exit', () => { clearTimeout(timer); reject(new Error(logs)); });
     });
 
-    async function api(route, body, cookie, method = body ? 'POST' : 'GET') {
+    async function api(route, body, cookie, method = body ? 'POST' : 'GET', extra = {}) {
       const res = await fetch(base + route, {
         method,
-        headers: { 'Content-Type': 'application/json', ...(cookie ? { cookie } : {}) },
+        headers: { 'Content-Type': 'application/json', ...(cookie ? { cookie } : {}), ...extra },
         ...(body ? { body: JSON.stringify(body) } : {})
       });
       const text = await res.text();
@@ -92,6 +95,10 @@ const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
     assert.equal(coachLogin.status, 200);
     const coachCookie = coachLogin.cookie;
 
+    const adminLogin = await api('/admin/api/login', { username: 'care_admin', password: 'CareAdminPass#2026' }, null, 'POST', { 'X-Academy-Request': '1' });
+    assert.equal(adminLogin.status, 200);
+    const adminCookie = adminLogin.cookie;
+
     // 2. Tuition receipt validation & submission
     const badSvg = await api('/api/tuition/receipts', {
       amount_toman: 1800000,
@@ -123,22 +130,34 @@ const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
     assert.equal(secondRecs.status, 200);
     assert.equal(secondRecs.body.receipts.length, 0);
 
-    // Coach reviews and approves receipt
-    const coachPending = await api('/coach/api/tuition/receipts?status=pending', null, coachCookie);
-    assert.equal(coachPending.status, 200);
-    assert.ok(coachPending.body.receipts.some((r) => r.id === created.body.receipt.id));
+    // Auto-generated tracking code when omitted
+    const autoCreated = await api('/api/tuition/receipts', {
+      amount_toman: 1800000,
+      card_last4: '7334',
+      note: 'ثبت خودکار کد پیگیری'
+    }, secondCookie);
+    assert.equal(autoCreated.status, 201, JSON.stringify(autoCreated.body));
+    assert.match(autoCreated.body.receipt.tracking_code, /^AD-\d{6}-\d{6}$/);
 
-    const reviewed = await api(`/coach/api/tuition/receipts/${created.body.receipt.id}/review`, {
+    // Coach is blocked from tuition receipts & review (management-only #16); Admin reviews & approves
+    assert.equal((await api('/coach/api/tuition/receipts?status=pending', null, coachCookie)).status, 403);
+    assert.equal((await api(`/coach/api/tuition/receipts/${created.body.receipt.id}/review`, { status: 'approved' }, coachCookie)).status, 403);
+
+    const adminPending = await api('/admin/api/tuition/receipts?status=pending', null, adminCookie);
+    assert.equal(adminPending.status, 200);
+    assert.ok(adminPending.body.receipts.some((r) => r.id === created.body.receipt.id));
+
+    const reviewed = await api(`/admin/api/tuition/receipts/${created.body.receipt.id}/review`, {
       status: 'approved',
       coach_note: 'دریافت شد، متشکرم'
-    }, coachCookie);
+    }, adminCookie, 'POST', { 'X-Academy-Request': '1' });
     assert.equal(reviewed.status, 200);
     assert.equal(reviewed.body.receipt.status, 'approved');
 
     const kiaMeAfter = await api('/api/me', null, kiaCookie);
     assert.equal(kiaMeAfter.body.care.tuition_status, 'paid');
 
-    // 3. Attendance tracking & consecutive absence alert
+    // 3. Attendance tracking, consecutive absence alert & forwarding to Management
     const today = new Date();
     const d1 = new Date(today.getTime() - 2 * 86400000).toISOString().slice(0, 10);
     const d2 = new Date(today.getTime() - 1 * 86400000).toISOString().slice(0, 10);
@@ -146,7 +165,13 @@ const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
 
     assert.equal((await api('/coach/api/attendance', { session_date: future, entries: [{ user_id: kiaId, status: 'present' }] }, coachCookie)).status, 400);
     assert.equal((await api('/coach/api/attendance', { session_date: d1, entries: [{ user_id: kiaId, status: 'absent', note: 'سفر' }] }, coachCookie)).status, 200);
-    assert.equal((await api('/coach/api/attendance', { session_date: d2, entries: [{ user_id: kiaId, status: 'absent', note: 'غیبت دوم' }] }, coachCookie)).status, 200);
+    const attSub = await api('/coach/api/attendance', { session_date: d2, entries: [{ user_id: kiaId, status: 'absent', note: 'غیبت دوم' }] }, coachCookie);
+    assert.equal(attSub.status, 200);
+    assert.equal(attSub.body.forwardedToAdmin, true);
+
+    const adminReports = await api('/admin/api/attendance-reports', null, adminCookie);
+    assert.equal(adminReports.status, 200);
+    assert.ok(adminReports.body.reports.some((r) => r.id === attSub.body.submissionId && r.absent_count === 1));
 
     const attList = await api('/coach/api/attendance?date=' + d2, null, coachCookie);
     const kiaAtt = attList.body.members.find((m) => m.id === kiaId);
@@ -178,10 +203,12 @@ const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
     assert.equal(overview.status, 200);
     assert.ok(overview.body.careAlerts.some((a) => a.id === kiaId && a.needs_absence_followup));
 
+    // Coach discipline isolation: arsalan (کاراته) must NOT see بوکس members
     const boxers = await api('/coach/api/members?discipline=' + encodeURIComponent('بوکس'), null, coachCookie);
     assert.equal(boxers.status, 200);
-    assert.ok(boxers.body.members.some((m) => m.username === 'secondstudent'));
-    assert.ok(!boxers.body.members.some((m) => m.username === 'kia' && m.discipline !== 'بوکس'));
+    assert.ok(!boxers.body.members.some((m) => m.username === 'secondstudent'));
+    const karate = await api('/coach/api/members?discipline=' + encodeURIComponent('کاراته'), null, coachCookie);
+    assert.ok(karate.body.members.some((m) => m.username === 'kia'));
 
     async function fetchCsv(route, cookie) {
       const res = await fetch(base + route, { headers: { cookie } });
@@ -194,7 +221,8 @@ const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
     assert.deepEqual([...memCsv.buf.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
     assert.match(memCsv.text, /غیبت متوالی/);
 
-    const tuiCsv = await fetchCsv('/coach/api/export/tuition', coachCookie);
+    assert.equal((await fetchCsv('/coach/api/export/tuition', coachCookie)).status, 403);
+    const tuiCsv = await fetchCsv('/admin/api/tuition/export', adminCookie);
     assert.equal(tuiCsv.status, 200);
     assert.deepEqual([...tuiCsv.buf.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
     assert.match(tuiCsv.text, /TRK-998877/);
@@ -244,7 +272,12 @@ const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
     assert.ok(!homeHtml.includes('d.pricing.slice(0, 6)'), 'index.html must not truncate disciplines');
     assert.match(homeHtml, /class="number"\s+dir="ltr"/);
     assert.match(homeHtml, /id="openPaymentBtn"/);
-    assert.match(homeHtml, /https:\/\/ble\.ir\/\+989016399804/);
+    assert.match(homeHtml, /https:\/\/ble\.ir\/ArsalanDojosportsacademy/);
+    assert.match(homeHtml, /@ArsalanDojosportsacademy/);
+    assert.match(homeHtml, /تهران، باغستان، خادم‌آباد، میدان خاتم‌النبیین، جنب فروشگاه ۷/);
+    assert.match(homeHtml, /ویترین افتخارات مربیان/);
+    assert.match(homeHtml, /ارسال فیش واریزی/);
+    assert.match(homeHtml, /ui\/icons\/club-logo\.png/);
     assert.match(homeHtml, /\/panel\?view=payment/);
     assert.ok(!homeHtml.includes('۱۲ هر ماه') && !homeHtml.includes('مهلت پرداخت'));
     assert.ok(!homeHtml.includes('تمرینت رو دنبال کن'));

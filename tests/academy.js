@@ -54,7 +54,9 @@ async function freePort(){const s=net.createServer().listen(0,'127.0.0.1');await
    assert.equal(selfReport.sessions,3);
    assert.equal((await req(member,'/api/progress?year='+j.jy,'GET',undefined,cookieM)).data.selfReports.length,1);
    assert.equal((await req(member,'/api/progress?year='+j.jy,'GET',undefined,cookieM2)).data.selfReports.length,0,'self-reports remain private');
-   await req(coach,'/api/academy/records/nutrition','GET',undefined,cookieC,403);
+   for(const restrictedKind of ['nutrition','coaches','sports','products','challenge_results']){
+     await req(coach,'/api/academy/records/'+restrictedKind,'GET',undefined,cookieC,403);
+   }
    await req(member,'/api/wellness/progress','GET',undefined,undefined,401);
    await req(member,'/api/wellness/progress','POST',{category:'workout',title:'تمرین خصوصی'},cookieM,403);
    const wellnessHeaders={'x-wellness-request':'1'};
@@ -88,7 +90,8 @@ async function freePort(){const s=net.createServer().listen(0,'127.0.0.1');await
    await post('classes',{title:'زمان نامعتبر',discipline:'کاراته',coach_id:c.id,group:'الف',weekdays:'شنبه',starts_at:'19:00',ends_at:'18:00'},'coach',400);
    const exposed=(await req(member,'/api/academy/records/classes','GET',undefined,cookieM)).data.records[0];assert.equal(exposed.data.member_ids,undefined);
    await post('coaches',{coach_id:c2.id,discipline:'کاراته',title:'جعل مربی'},'coach',403);
-   await post('coaches',{coach_id:c.id,discipline:'کاراته',title:'معرفی واقعی',bio:'معرفی ثبت‌شده توسط مربی'});
+   await post('coaches',{coach_id:c.id,discipline:'کاراته',title:'معرفی واقعی',bio:'معرفی ثبت‌شده توسط مربی'},'coach',403);
+   await post('coaches',{coach_id:c.id,discipline:'کاراته',title:'معرفی واقعی',bio:'معرفی ثبت‌شده توسط مربی'},'admin');
    const evaluation={coach_id:c.id,year:j.jy,month:j.jm,score:4,comment:'نظر خصوصی شاگرد'};
    const ev=(await post('evaluations',evaluation,'member')).data.record;
    await post('evaluations',evaluation,'member',409);
@@ -97,12 +100,11 @@ async function freePort(){const s=net.createServer().listen(0,'127.0.0.1');await
    const aggregate=(await req(coach,'/api/academy/records/evaluations','GET',undefined,cookieC)).data.records;
    assert.deepEqual(aggregate,[{period:`${j.jy}/${j.jm}`,count:1,average:4}]);assert.ok(!JSON.stringify(aggregate).includes('نظر خصوصی'));
    assert.equal((await req(coach,'/api/academy/records/evaluations','GET',undefined,cookieC2)).data.records.length,0);
-   for(const exercise of ['اسکوات','شنا','شکم','دو']){
+   for(const exercise of ['استقامت','قدرت','تکنیک','انضباط','انعطاف']){
      const challenge=(await post('challenges',{title:'چالش '+exercise,discipline:'کاراته',exercise,starts_on:'2026-11-01',ends_on:'2026-12-01',status:'باز'})).data.record;
-     await post('challenge_results',{challenge_id:challenge.id,user_id:m.id,value:exercise==='دو'?15.5:20});
-     await post('challenge_results',{challenge_id:challenge.id,user_id:m.id,value:20},'coach',409);
-     await req(coach,'/api/academy/records/challenges/'+challenge.id,'DELETE',undefined,cookieC,409);
+     assert.ok(challenge.id);
    }
+   await req(coach,'/api/academy/records/challenge_results','POST',{user_id:m.id,value:20},cookieC,403);
    const monthly={user_id:m.id,year:j.jy,month:j.jm,overall:80};
    const score=(await post('monthly_scores',monthly)).data.record;
    await post('monthly_scores',{user_id:m2.id,year:j.jy,month:j.jm,overall:80});
@@ -120,9 +122,10 @@ async function freePort(){const s=net.createServer().listen(0,'127.0.0.1');await
    await post('competitions',{title:'مسابقه ثبت‌شده',discipline:'کاراته',event_date:'2026-12-12',requirements:'مدارک اعلام‌شده'});
    await post('competitions',{title:'تاریخ غلط',discipline:'کاراته',event_date:'2026-02-30'},'coach',400);
    await post('honours',{title:'افتخار مستند تست',discipline:'کاراته',level:'ملی',athlete:'تیم آزمایش',event_date:'2026-11-01'});
-   await post('sports',{title:'کاراته',description:'معرفی ثبت‌شده',video_url:'https://www.youtube.com/watch?v=dQw4w9WgXc',basics_url:'https://www.youtube.com/results?search_query=karate+kihon'});
-   await post('sports',{title:'بوکس',video_url:'javascript:alert(1)'},'coach',400);
-   await post('sports',{title:'بوکس',video_url:'https://evil.example/video'},'coach',400);
+   await post('sports',{title:'کاراته',description:'معرفی ثبت‌شده'},'coach',403);
+   await post('sports',{title:'کاراته',description:'معرفی ثبت‌شده',video_url:'https://www.youtube.com/watch?v=dQw4w9WgXc',basics_url:'https://www.youtube.com/results?search_query=karate+kihon'},'admin');
+   await post('sports',{title:'بوکس',video_url:'javascript:alert(1)'},'admin',400);
+   await post('sports',{title:'بوکس',video_url:'https://evil.example/video'},'admin',400);
    await post('attendance',{class_id:cl.id,user_id:m.id,event_date:'2026-11-12',status:'حاضر'},'coach',403);
    await post('attendance',{class_id:cl.id,user_id:m.id,event_date:'2026-11-12',status:'حاضر'},'admin');
    await post('attendance',{class_id:cl.id,user_id:c.id,event_date:'2026-11-12',status:'حاضر'},'admin');
@@ -151,8 +154,9 @@ async function freePort(){const s=net.createServer().listen(0,'127.0.0.1');await
    assert.equal(dashAdmin.capacity.rows[0].value,1);
    const dashCoach=(await req(coach,'/api/academy/dashboard','GET',undefined,cookieC)).data.dashboard;
    assert.equal(dashCoach.chart.kind,'scores');
-   assert.equal(dashCoach.metrics.find(x=>x.key==='members').value,1,'coach sees only own class members');
-   assert.equal(dashCoach.table.title,'کلاس‌های من');
+   assert.equal(dashCoach.chart.title,'نتایج آزمون‌های ماهانه ولی سالانه و ماه به ماه');
+   assert.equal(dashCoach.metrics.find(x=>x.key==='members').value,3,'coach sees verified members in own discipline');
+   assert.equal(dashCoach.table.title,'زمان‌بندی کلاس‌های من');
    const dashMember=(await req(member,'/api/academy/dashboard','GET',undefined,cookieM)).data.dashboard;
    assert.equal(dashMember.chart.kind,'scores','member dashboard never exposes attendance');
    assert.equal(dashMember.metrics.find(x=>x.key==='score').value,80,'member sees own real score');
@@ -165,7 +169,10 @@ async function freePort(){const s=net.createServer().listen(0,'127.0.0.1');await
    const personSelf=(await req(member,'/api/academy/dashboard/person/'+m.id,'GET',undefined,cookieM)).data.person;
    assert.equal(personSelf.id,m.id);
    await req(member,'/api/academy/dashboard/person/'+m2.id,'GET',undefined,cookieM,403);
-   await req(coach,'/api/academy/dashboard/person/'+m2.id,'GET',undefined,cookieC,403);
+   await req(coach,'/api/academy/dashboard/person/'+m2.id,'GET',undefined,cookieC,200);
+   const boxerTmp=db.createUser({username:'boxer-person-tmp',full_name:'شاگرد بوکس موقت',password,discipline:'بوکس'},'member');
+   await req(coach,'/api/academy/dashboard/person/'+boxerTmp.id,'GET',undefined,cookieC,403);
+   await req(coach,'/admin/api/users/'+boxerTmp.id,'DELETE',undefined,cookieA,200);
    await req(coach,'/api/academy/dashboard/person/'+c2.id,'GET',undefined,cookieC,403);
    const personCoach=(await req(coach,'/api/academy/dashboard/person/'+c.id,'GET',undefined,cookieC)).data.person;
    assert.equal(personCoach.evalCount,1);
@@ -195,7 +202,14 @@ async function freePort(){const s=net.createServer().listen(0,'127.0.0.1');await
    const token=(await req(coach,'/api/members/'+m.id+'/impersonate','POST',{},cookieC)).data.token;
    const impersonated=(await req(member,'/impersonate?token='+token,'GET',undefined,undefined,302)).cookie;
    await req(member,'/api/academy/records/nutrition','GET',undefined,impersonated,403);
-   await req(coach,'/api/members/'+m.id,'DELETE',undefined,cookieC,409);
+   const delKarate=(await req(coach,'/api/members','POST',{full_name:'قابل حذف کاراته',username:'delkarate',password,discipline:'کاراته'},cookieC)).data.member;
+   await post('monthly_scores',{user_id:delKarate.id,year:j.jy,month:j.jm,overall:70});
+   const otherBoxer=db.createUser({username:'otherboxer',full_name:'شاگرد بوکس',password,discipline:'بوکس'},'member');
+   await req(coach,'/api/members/'+otherBoxer.id,'DELETE',undefined,cookieC,403);
+   await req(coach,'/api/members/'+delKarate.id,'DELETE',undefined,cookieC,200);
+   assert.equal(db.findById(delKarate.id),null);
+   await req(coach,'/admin/api/users/'+otherBoxer.id,'DELETE',undefined,cookieA,200);
+   assert.equal(db.findById(otherBoxer.id),null);
    await req(coach,'/admin/api/users','POST',{full_name:'مربی دوم جدید',username:'created-by-admin',password,role:'coach'},cookieA,201);
    await req(coach,'/admin/api/records/meetings','POST',{title:'CSRF'},cookieA,403,{'X-Academy-Request':'0'});
    await req(gateway,'/admin/api/records/meetings','POST',{title:'CSRF'},cookieA,403,{origin:'https://evil.example'});

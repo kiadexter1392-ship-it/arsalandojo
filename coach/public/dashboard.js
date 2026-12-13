@@ -4,7 +4,10 @@
 (function () {
   'use strict';
 
-  const { api, toast, modal, closeModal, confirmBox, esc, fa, STATUS, METRICS, heatClass, avatar, nl2br, peerUrl, downloadFile, PATH_PREFIX } = UI;
+  const {
+    api, toast, modal, closeModal, confirmBox, esc, fa, STATUS, METRICS, heatClass,
+    avatar, nl2br, downloadFile, PATH_PREFIX, svg, renderJalaliPicker, bindJalaliPickers, renderDualCharts
+  } = UI;
   const J = window.Jalali;
 
   let CFG = null;
@@ -12,7 +15,7 @@
   let magnifyingDock = null;
   let MEMBERS = [];
   let YEARS = [];
-  let membersUrl = null;
+  let EXAM_ITEMS = [];
 
   const state = {
     view: 'overview',
@@ -22,24 +25,22 @@
     memberActive: '',
     memberFollowup: '',
     memberPresence: '',
-    careTab: 'attendance',
     progressMode: 'member',
     progressUserId: null,
     progressYear: null,
+    progressMonth: null,
     newsTab: 'list'
   };
 
   const TITLES = {
     overview: 'داشبورد',
     members: 'شاگردان',
-    care: 'حضور و غیاب و شهریه',
+    care: 'حضور و غیاب',
     plans: 'تمرینات',
-    progress: 'جدول پیشرفت',
+    progress: 'نتایج آزمون‌های ماهانه ولی سالانه و ماه به ماه',
     news: 'اطلاع‌رسانی',
     settings: 'تنظیمات'
   };
-
-  /* ------------------------------ راه‌اندازی ------------------------------ */
 
   init();
 
@@ -59,7 +60,7 @@
         if (box) {
           box.innerHTML = `
             <div class="card pad-lg center" style="text-align:center;padding:28px 20px">
-              <div style="font-size:32px;margin-bottom:8px">📡</div>
+              <div style="margin-bottom:8px;color:var(--gold)">${svg('bell', 32)}</div>
               <h3 style="margin-bottom:8px">اتصال به سرور برقرار نشد</h3>
               <p class="muted" style="margin-bottom:16px">ورود شما همچنان حفظ شده است. پس از برقراری اینترنت یا آماده شدن سرور، صفحه را دوباره بازخوانی کنید.</p>
               <button type="button" class="btn primary" id="coachRetryBtn">تلاش مجدد</button>
@@ -74,9 +75,7 @@
       return;
     }
 
-    membersUrl = CFG.membersSiteUrl || peerUrl(CFG.memberPort);
-    const links = [document.getElementById('membersSiteLink'), document.getElementById('topMembersLink')];
-    links.forEach((a) => { a.href = membersUrl; });
+    if (!state.progressMonth) state.progressMonth = CFG.jalaliMonth || 1;
 
     if (window.MagnifyingDock) {
       magnifyingDock = MagnifyingDock.mount(document.getElementById('magnifyingDock'), {
@@ -86,7 +85,7 @@
           { key: 'overview', label: 'داشبورد', icon: 'home' },
           { key: 'members', label: 'شاگردان', icon: 'members' },
           { key: 'plans', label: 'تمرینات', icon: 'files' },
-          { key: 'progress', label: 'جدول پیشرفت', icon: 'progress' },
+          { key: 'progress', label: 'نتایج آزمون‌ها', icon: 'progress' },
           { key: 'settings', label: 'تنظیمات', icon: 'settings' }
         ],
         onSelect: view => switchView(view)
@@ -105,10 +104,18 @@
   }
 
   async function refreshBase() {
-    const [m, y] = await Promise.all([api('/api/members'), api('/api/years')]);
-    MEMBERS = m.members;
-    YEARS = y.years;
+    const [m, y, itemsRes] = await Promise.all([
+      api('/api/members'),
+      api('/api/years'),
+      api('/api/exam-items').catch(() => ({ items: [] }))
+    ]);
+    MEMBERS = m.members || [];
+    YEARS = y.years || [];
+    EXAM_ITEMS = itemsRes.items || [];
     if (!state.progressUserId && MEMBERS.length) state.progressUserId = MEMBERS[0].id;
+    if (state.progressUserId && MEMBERS.length && !MEMBERS.some(x => x.id === state.progressUserId)) {
+      state.progressUserId = MEMBERS[0].id;
+    }
     if (!state.progressYear) state.progressYear = YEARS[0] || CFG.jalaliYear;
     const cnt = document.getElementById('cntMembers');
     cnt.textContent = fa(MEMBERS.length);
@@ -116,7 +123,7 @@
 
     const cntCare = document.getElementById('cntCare');
     if (cntCare) {
-      const careCount = MEMBERS.filter((x) => x.active && (x.pending_receipts > 0 || x.needs_absence_followup || x.tuition_status === 'overdue')).length;
+      const careCount = MEMBERS.filter((x) => x.active && x.needs_absence_followup).length;
       if (careCount > 0) {
         cntCare.textContent = fa(careCount);
         cntCare.classList.remove('hidden');
@@ -154,30 +161,25 @@
     try {
       if (view === 'overview') await renderOverview(box);
       else if (view === 'members') await renderMembers(box);
-      else if (view === 'care' && window.CoachCare) await window.CoachCare.render(box, {
-        tab: state.careTab,
-        members: MEMBERS,
-        onTabChange: (t) => { state.careTab = t; },
-        onDataChanged: refreshBase
-      });
+      else if (view === 'care' && window.CoachCare) await window.CoachCare.render(box, { onDataChanged: refreshBase });
       else if (view === 'plans') await renderPlans(box);
       else if (view === 'progress') await renderProgress(box);
       else if (view === 'news') await renderNews(box);
       else if (view === 'settings') await renderSettings(box);
     } catch (err) {
-      box.innerHTML = `<div class="card empty"><span class="big">⚠</span>${esc(err.message)}</div>`;
+      box.innerHTML = `<div class="card empty">${svg('shield', 28)}<span>${esc(err.message)}</span></div>`;
     }
   }
 
   const loadingHTML = () => '<div class="card center" style="padding:40px"><span class="loader"></span></div>';
-  const emptyHTML = (text, icon = '🗂') => `<div class="empty"><span class="big">${icon}</span>${esc(text)}</div>`;
+  const emptyHTML = (text, iconName = 'plans') => `<div class="empty"><span class="big">${svg(iconName, 28)}</span>${esc(text)}</div>`;
 
   function presenceBadge(m, showLastSeen = false) {
     const on = !!(m && m.is_online);
     const id = m && (m.user_id || m.id);
     const title = !on && m && m.last_seen_at
       ? 'آخرین حضور: ' + J.timeAgo(m.last_seen_at)
-      : (on ? 'هم‌اکنون در پنل شاگرد آنلاین است' : 'آفلاین');
+      : (on ? 'هم‌اکنون آنلاین است' : 'آفلاین');
     return `<span class="presence-pill ${on ? 'is-online' : 'is-offline'}" ${id ? `data-presence-uid="${id}"` : ''} title="${esc(title)}"><span class="presence-dot" aria-hidden="true"></span><span class="presence-txt">${on ? 'آنلاین' : 'آفلاین'}</span></span>` +
       (showLastSeen && !on && m && m.last_seen_at ? ` <span class="tiny muted" data-presence-seen="${id}">${esc(J.timeAgo(m.last_seen_at))}</span>` : '');
   }
@@ -189,102 +191,86 @@
       const byId = new Map(p.members.map((x) => [x.id, x]));
       MEMBERS.forEach((m) => {
         const info = byId.get(m.id);
-        if (info) {
-          m.is_online = !!info.is_online;
-          m.last_seen_at = info.last_seen_at;
-        }
+        if (info) { m.is_online = !!info.is_online; m.last_seen_at = info.last_seen_at; }
       });
-      document.querySelectorAll('[data-online-count]').forEach((el) => {
-        el.textContent = fa(p.online_count || 0);
-      });
+      document.querySelectorAll('[data-online-count]').forEach((el) => { el.textContent = fa(p.online_count || 0); });
       document.querySelectorAll('[data-presence-uid]').forEach((el) => {
-        const id = Number(el.dataset.presenceUid);
-        const info = byId.get(id);
+        const info = byId.get(Number(el.dataset.presenceUid));
         if (!info) return;
         const on = !!info.is_online;
         el.classList.toggle('is-online', on);
         el.classList.toggle('is-offline', !on);
-        el.title = !on && info.last_seen_at
-          ? 'آخرین حضور: ' + J.timeAgo(info.last_seen_at)
-          : (on ? 'هم‌اکنون در پنل شاگرد آنلاین است' : 'آفلاین');
         const txt = el.querySelector('.presence-txt');
         if (txt) txt.textContent = on ? 'آنلاین' : 'آفلاین';
       });
       document.querySelectorAll('[data-presence-seen]').forEach((el) => {
-        const id = Number(el.dataset.presenceSeen);
-        const info = byId.get(id);
+        const info = byId.get(Number(el.dataset.presenceSeen));
         if (!info) return;
         el.textContent = !info.is_online && info.last_seen_at ? J.timeAgo(info.last_seen_at) : '';
       });
-    } catch { /* نادیده */ }
+    } catch {}
   }
 
   /* ================================ داشبورد =============================== */
 
   async function renderOverview(box) {
     const d = await api('/api/overview');
+    const discLabel = ME.discipline || ME.style ? ` · رشته ${ME.discipline || ME.style}` : '';
     document.getElementById('todayLabel').textContent =
-      `${J.formatJalali(new Date())} — ${CFG.club} — ${fa(d.jalali.monthName)} ${fa(d.jalali.year)}`;
+      `${J.formatJalali(new Date())} — ${CFG.club}${discLabel} — ${fa(d.jalali.monthName)} ${fa(d.jalali.year)}`;
 
     const club = await api('/api/progress/club?year=' + CFG.jalaliYear);
-    const avgByMonth = [];
+    const chartPoints = [];
     for (let m = 1; m <= 12; m += 1) {
       const vals = club.rows.map((r) => (r.months[m] ? r.months[m].overall : null)).filter((v) => v !== null && v !== undefined);
-      avgByMonth.push(vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null);
+      if (vals.length) {
+        chartPoints.push({
+          label: J.MONTHS[m - 1],
+          value: Math.round(vals.reduce((a, b) => a + b, 0) / vals.length)
+        });
+      }
     }
-    const maxAvg = Math.max(10, ...avgByMonth);
 
-    const alerts = d.careAlerts || [];
-    const pendingRecs = Number(d.pendingReceipts || 0);
+    const alerts = (d.careAlerts || []).filter((m) => m.needs_absence_followup);
     const onlineMembers = Number(d.stats.onlineMembers || 0);
 
     box.innerHTML = `
       <div class="stack">
         <div class="grid-4">
-          ${statTile('شاگردان فعال', fa(d.stats.activeMembers), `<span data-online-count>${fa(onlineMembers)}</span> نفر آنلاین اکنون`, 'var(--red)', true)}
+          ${statTile('شاگردان فعال رشته', fa(d.stats.activeMembers), `<span data-online-count>${fa(onlineMembers)}</span> نفر آنلاین اکنون`, 'var(--red)', true)}
           ${statTile('تمرین ارسال‌شده', fa(d.stats.plans), `${fa(d.stats.done)} مورد تکمیل شده`, 'var(--gold)')}
           ${statTile('در انتظار انجام', fa(d.stats.pending), 'تمرین باز بین شاگردان', 'var(--blue)')}
-          ${statTile('فیش‌های در انتظار تایید', fa(pendingRecs), alerts.length ? `${fa(alerts.length)} مورد نیازمند پیگیری` : 'همه بررسی شده', pendingRecs ? 'var(--red)' : 'var(--green)')}
+          ${statTile('غیبت نیازمند پیگیری', fa(alerts.length), alerts.length ? 'غیبت متوالی ثبت‌شده' : 'حضور منظم شاگردان', alerts.length ? 'var(--red)' : 'var(--green)')}
         </div>
 
-        ${(pendingRecs || alerts.length) ? `
-          <div class="card">
-            <div class="card-head wrap">
-              <div class="card-title"><span class="dot" style="background:var(--red);box-shadow:0 0 10px var(--red)"></span> پیگیری سریع حضور و شهریه</div>
-              <div class="row wrap" style="gap:8px">
-                <button type="button" class="btn sm ghost" id="ovOpenAtt">ثبت حضور و غیاب امروز</button>
-                <button type="button" class="btn sm primary" id="ovOpenTuition">بررسی فیش‌ها (${fa(pendingRecs)})</button>
-              </div>
-            </div>
-            ${alerts.length ? alerts.slice(0, 6).map((m) => `
-              <div class="list-item">
-                ${avatar(m, 'sm')}
-                <div class="grow">
-                  <div class="title">${esc(m.full_name)} <span class="tiny muted">${esc(m.discipline || m.belt || '')}</span></div>
-                  <div class="row wrap" style="gap:6px;margin-top:4px">
-                    ${m.needs_absence_followup ? `<span class="badge red">${fa(m.consecutive_absences)} غیبت متوالی</span>` : ''}
-                    ${m.tuition_status === 'overdue' ? '<span class="badge red">شهریه معوق</span>' : m.tuition_status === 'due_soon' ? '<span class="badge gold">نزدیک سررسید شهریه</span>' : ''}
-                  </div>
+        <div class="card">
+          <div class="card-head wrap">
+            <div class="card-title"><span class="dot" style="background:var(--red);box-shadow:0 0 10px var(--red)"></span> حضور و غیاب و ارسال به مدیریت</div>
+            <button type="button" class="btn sm primary" id="ovOpenAtt">ثبت و ارسال حضور و غیاب امروز</button>
+          </div>
+          ${alerts.length ? alerts.slice(0, 6).map((m) => `
+            <div class="list-item">
+              ${avatar(m, 'sm')}
+              <div class="grow">
+                <div class="title">${esc(m.full_name)} <span class="tiny muted">${esc(m.discipline || m.belt || '')}</span></div>
+                <div class="row wrap" style="gap:6px;margin-top:4px">
+                  <span class="badge red">${fa(m.consecutive_absences)} غیبت متوالی</span>
                 </div>
-                <button type="button" class="btn sm ghost" data-ov-remind="${m.id}" data-ov-kind="${m.needs_absence_followup ? 'absence' : 'tuition'}">ارسال یادآوری</button>
-              </div>`).join('') : '<p class="tiny muted">فیش جدید در انتظار تایید مربی قرار دارد.</p>'}
-          </div>` : ''}
+              </div>
+              <button type="button" class="btn sm ghost" data-ov-remind="${m.id}">ارسال یادآوری</button>
+            </div>`).join('') : '<p class="tiny muted">همه شاگردان رشته حضور منظمی دارند ✓</p>'}
+        </div>
+
+        <div class="card">
+          <div class="card-head wrap">
+            <div class="card-title"><span class="dot"></span> نتایج آزمون‌های ماهانه ولی سالانه و ماه به ماه (${fa(CFG.jalaliYear)})</div>
+            <span class="badge dark">نمودار خطی و ستونی</span>
+          </div>
+          ${renderDualCharts(chartPoints, { emptyText: 'هنوز نمره ماهانه‌ای در این سال ثبت نشده است.' })}
+        </div>
 
         <div class="split">
           <div class="stack">
-            <div class="card">
-              <div class="card-head">
-                <div class="card-title"><span class="dot"></span> میانگین نمره باشگاه در ${fa(CFG.jalaliYear)}</div>
-                <span class="badge dark">نمره کل از ۱۰۰</span>
-              </div>
-              <div class="mini-bar" style="height:110px">
-                ${avgByMonth.map((v, i) => `<i title="${esc(J.MONTHS[i])}: ${v === null ? 'ثبت نشده' : fa(v)}" style="height:${v === null ? 0 : (v / maxAvg) * 100}%"></i>`).join('')}
-              </div>
-              <div class="row between tiny" style="margin-top:8px">
-                ${J.MONTHS.map((m) => `<span>${esc(m.slice(0, 3))}</span>`).join('')}
-              </div>
-            </div>
-
             <div class="card">
               <div class="card-head"><div class="card-title"><span class="dot" style="background:var(--green);box-shadow:0 0 10px var(--green)"></span> آخرین تمرینات تکمیل‌شده</div></div>
               ${d.doneFeed.length ? d.doneFeed.map((f) => `
@@ -295,11 +281,9 @@
                     <div class="tiny">${J.timeAgo(f.completed_at)} ${f.member_note ? '· ' + esc(f.member_note) : ''}</div>
                   </div>
                   <span class="badge green">تکمیل</span>
-                </div>`).join('') : emptyHTML('هنوز تمرینی تکمیل نشده است', '⚑')}
+                </div>`).join('') : emptyHTML('هنوز تمرینی تکمیل نشده است', 'plans')}
             </div>
-          </div>
 
-          <div class="stack">
             <div class="card">
               <div class="card-head"><div class="card-title"><span class="dot" style="background:var(--gold);box-shadow:0 0 10px var(--gold)"></span> خودارزیابی شاگردان</div></div>
               ${d.selfReports.length ? d.selfReports.map((r) => `
@@ -309,15 +293,17 @@
                     <div class="small muted">${esc(J.MONTHS[r.month - 1])} ${fa(r.year)} — ${fa(r.sessions)} جلسه · احساس: ${esc(r.feeling || '—')}</div>
                     ${r.note ? `<div class="tiny">${esc(r.note)}</div>` : ''}
                   </div>
-                </div>`).join('') : emptyHTML('خودارزیابی ثبت نشده است', '✎')}
+                </div>`).join('') : emptyHTML('خودارزیابی ثبت نشده است', 'edit')}
             </div>
+          </div>
 
+          <div class="stack">
             <div class="card">
               <div class="card-head">
-                <div class="card-title"><span class="dot" style="background:var(--blue);box-shadow:0 0 10px var(--blue)"></span> تازه‌ترین شاگردان</div>
+                <div class="card-title"><span class="dot" style="background:var(--blue);box-shadow:0 0 10px var(--blue)"></span> تازه‌ترین شاگردان رشته</div>
                 <span class="presence-pill is-online"><span class="presence-dot" aria-hidden="true"></span><span><span data-online-count>${fa(onlineMembers)}</span> آنلاین</span></span>
               </div>
-              ${d.latestMembers.map((m) => `
+              ${d.latestMembers.length ? d.latestMembers.map((m) => `
                 <div class="list-item">
                   ${avatar({ id: m.id, full_name: m.full_name, avatar_color: m.avatar_color, has_photo: m.has_photo, photo_updated_at: m.photo_updated_at }, 'sm')}
                   <div class="grow">
@@ -325,7 +311,7 @@
                     <div class="tiny">@${esc(m.username)} · ${esc(m.belt || '—')} · عضویت ${J.formatShort(m.created_at)}</div>
                   </div>
                   <button class="btn sm ghost" data-open-member="${m.id}">پروفایل</button>
-                </div>`).join('')}
+                </div>`).join('') : emptyHTML('شاگردی در این رشته ثبت نشده است', 'people')}
             </div>
 
             <div class="card">
@@ -333,33 +319,23 @@
               ${d.announcements.length ? d.announcements.map((a) => `
                 <div class="list-item">
                   <div class="grow">
-                    <div class="title">${a.pinned ? '📌 ' : ''}${esc(a.title)}</div>
+                    <div class="title">${esc(a.title)}</div>
                     <div class="tiny">${esc(a.category)} · ${J.timeAgo(a.created_at)} · دیده‌شده توسط ${fa(a.read_count)} از ${fa(a.reach)}</div>
                   </div>
-                </div>`).join('') : emptyHTML('اطلاعیه‌ای منتشر نشده', '✦')}
+                </div>`).join('') : emptyHTML('اطلاعیه‌ای منتشر نشده', 'announcements')}
             </div>
           </div>
         </div>
       </div>`;
 
-    box.querySelector('#ovOpenAtt')?.addEventListener('click', () => {
-      state.careTab = 'attendance';
-      switchView('care');
-    });
-    box.querySelector('#ovOpenTuition')?.addEventListener('click', () => {
-      state.careTab = 'tuition';
-      switchView('care');
-    });
+    box.querySelector('#ovOpenAtt')?.addEventListener('click', () => switchView('care'));
     box.querySelectorAll('[data-ov-remind]').forEach((b) => {
       b.addEventListener('click', async () => {
         b.disabled = true;
         try {
-          await api(`/api/members/${b.dataset.ovRemind}/remind`, { method: 'POST', body: { kind: b.dataset.ovKind } });
-          toast('یادآوری برای شاگرد ارسال شد ✓', 'ok');
-        } catch (err) {
-          toast(err.message, 'warn');
-          b.disabled = false;
-        }
+          await api(`/api/members/${b.dataset.ovRemind}/remind`, { method: 'POST', body: { kind: 'absence' } });
+          toast('یادآوری غیبت برای شاگرد ارسال شد ✓', 'ok');
+        } catch (err) { toast(err.message, 'warn'); b.disabled = false; }
       });
     });
     box.querySelectorAll('[data-open-member]').forEach((b) => {
@@ -379,20 +355,13 @@
 
   async function renderMembers(box) {
     const belts = [...new Set(MEMBERS.map((m) => m.belt).filter(Boolean))];
-    const disciplines = [...new Set(MEMBERS.map((m) => m.discipline || m.style).filter(Boolean))];
-    const tuitionLabels = (window.CoachCare && window.CoachCare.TUITION_STATUS) || {
-      paid: { label: 'پرداخت‌شده', cls: 'green' },
-      pending: { label: 'فیش در انتظار', cls: 'gold' },
-      due_soon: { label: 'نزدیک سررسید', cls: 'gold' },
-      overdue: { label: 'معوق', cls: 'red' },
-      unpaid: { label: 'ثبت‌نشده', cls: 'dark' }
-    };
+    const coachDisc = ME.discipline || ME.style || '';
 
     box.innerHTML = `
       <div class="card">
         <div class="card-head">
           <div class="row wrap" style="gap:8px">
-            <div class="card-title"><span class="dot"></span> فهرست شاگردان <span class="badge dark" id="memberCount"></span></div>
+            <div class="card-title"><span class="dot"></span> فهرست شاگردان ${coachDisc ? `(${esc(coachDisc)})` : ''} <span class="badge dark" id="memberCount"></span></div>
             <span class="presence-pill is-online"><span class="presence-dot" aria-hidden="true"></span><span><span data-online-count>${fa(MEMBERS.filter((m) => m.is_online).length)}</span> آنلاین</span></span>
           </div>
           <div class="row wrap">
@@ -400,10 +369,6 @@
               <span class="ic">⌕</span>
               <input id="memberSearch" type="text" placeholder="جستجوی نام، نام کاربری یا موبایل" value="${esc(state.memberQuery)}" style="width:210px">
             </div>
-            <select id="discFilter" style="width:135px">
-              <option value="">همه رشته‌ها</option>
-              ${disciplines.map((d) => `<option value="${esc(d)}" ${state.memberDiscipline === d ? 'selected' : ''}>${esc(d)}</option>`).join('')}
-            </select>
             <select id="beltFilter" style="width:135px">
               <option value="">همه کمربندها</option>
               ${belts.map((b) => `<option value="${esc(b)}" ${state.memberBelt === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}
@@ -419,10 +384,8 @@
               <option value="0" ${state.memberActive === '0' ? 'selected' : ''}>غیرفعال</option>
             </select>
             <select id="followupFilter" style="width:155px">
-              <option value="">همه پیگیری‌ها</option>
-              <option value="tuition" ${state.memberFollowup === 'tuition' ? 'selected' : ''}>پیگیری شهریه</option>
+              <option value="">همه وضعیت حضور</option>
               <option value="absence" ${state.memberFollowup === 'absence' ? 'selected' : ''}>غیبت متوالی (۲+)</option>
-              <option value="any" ${state.memberFollowup === 'any' ? 'selected' : ''}>نیازمند هر پیگیری</option>
             </select>
             <button class="btn sm ghost" id="exportMembersCsv">خروجی اکسل (CSV)</button>
             <button class="btn primary" id="addMemberBtn">+ ثبت شاگرد جدید</button>
@@ -436,27 +399,22 @@
       const rows = MEMBERS.filter((m) => {
         if (q && !m.full_name.toLowerCase().includes(q) && !m.username.includes(q) && !(m.phone || '').includes(q)) return false;
         if (state.memberBelt && m.belt !== state.memberBelt) return false;
-        if (state.memberDiscipline && (m.discipline || m.style || '') !== state.memberDiscipline) return false;
         if (state.memberPresence === 'online' && !m.is_online) return false;
         if (state.memberPresence === 'offline' && m.is_online) return false;
         if (state.memberActive === '1' && !m.active) return false;
         if (state.memberActive === '0' && m.active) return false;
-        if (state.memberFollowup === 'tuition' && !m.needs_tuition_followup) return false;
         if (state.memberFollowup === 'absence' && !m.needs_absence_followup) return false;
-        if (state.memberFollowup === 'any' && !m.needs_tuition_followup && !m.needs_absence_followup) return false;
         return true;
       });
       document.getElementById('memberCount').textContent = fa(rows.length) + ' نفر';
       document.getElementById('membersTable').innerHTML = rows.length ? `
         <div class="table-wrap"><table class="data">
           <thead><tr>
-            <th>شاگرد</th><th>رشته / کمربند</th><th>تماس</th>
-            <th>میانگین ${fa(CFG.jalaliYear)}</th><th>وضعیت شهریه و حضور</th><th>تمرین باز</th><th>عملیات</th>
+            <th>شاگرد</th><th>رشته / کمربند</th><th>مشخصات بدنی و تماس</th>
+            <th>میانگین ${fa(CFG.jalaliYear)}</th><th>وضعیت حضور</th><th>تمرین باز</th><th>عملیات</th>
           </tr></thead>
           <tbody>
-            ${rows.map((m) => {
-              const tInfo = tuitionLabels[m.tuition_status] || tuitionLabels.unpaid;
-              return `<tr>
+            ${rows.map((m) => `<tr>
               <td>
                 <div class="row" style="gap:10px">
                   ${avatar(m)}
@@ -475,28 +433,25 @@
                   <span class="badge gold">${esc(m.belt || '—')}</span>
                 </div>
               </td>
-              <td class="en tiny">${esc(m.phone || '—')}</td>
+              <td class="tiny">
+                <div class="en">${esc(m.phone || '—')}</div>
+                <div class="muted">${m.age ? fa(m.age) + ' سال' : '—'} · ${m.weight_kg ? fa(m.weight_kg) + ' ک‌گ' : '—'} · ${m.height_cm ? fa(m.height_cm) + ' س‌م' : '—'}</div>
+              </td>
               <td>${m.avg === null ? '<span class="muted tiny">ثبت نشده</span>' : `<span class="heat ${heatClass(m.avg)}">${fa(m.avg)}</span>`}</td>
               <td>
-                <div class="row wrap" style="gap:4px">
-                  <span class="badge ${tInfo.cls}">${esc(tInfo.label)}</span>
-                  ${m.consecutive_absences >= 2 ? `<span class="badge red">${fa(m.consecutive_absences)} غیبت</span>` : ''}
-                </div>
+                ${m.consecutive_absences >= 2 ? `<span class="badge red">${fa(m.consecutive_absences)} غیبت متوالی</span>` : '<span class="badge green">منظم</span>'}
               </td>
               <td>${m.pending ? `<span class="badge red">${fa(m.pending)}</span>` : '<span class="badge green">۰</span>'}</td>
               <td>
                 <div class="row wrap" style="gap:6px">
-                  <button class="btn sm" data-view-member="${m.id}">پروفایل</button>
-                  <button class="btn sm ghost" data-progress-member="${m.id}">جدول</button>
-                  ${(m.needs_absence_followup || m.tuition_status === 'overdue' || m.tuition_status === 'due_soon' || m.tuition_status === 'unpaid')
-                    ? `<button class="btn sm ghost" data-quick-remind="${m.id}" data-remind-kind="${m.needs_absence_followup ? 'absence' : 'tuition'}">یادآوری</button>`
-                    : ''}
+                  <button class="btn sm" data-view-member="${m.id}">مشاهده کامل</button>
+                  <button class="btn sm ghost" data-progress-member="${m.id}">نتایج آزمون</button>
+                  <button class="btn sm danger" data-delete-member="${m.id}">حذف</button>
                 </div>
               </td>
-            </tr>`;
-            }).join('')}
+            </tr>`).join('')}
           </tbody>
-        </table></div>` : emptyHTML('شاگردی با این مشخصات پیدا نشد');
+        </table></div>` : emptyHTML('شاگردی با این مشخصات پیدا نشد', 'people');
 
       box.querySelectorAll('[data-view-member]').forEach((b) => b.addEventListener('click', () => memberDetail(Number(b.dataset.viewMember))));
       box.querySelectorAll('[data-progress-member]').forEach((b) => b.addEventListener('click', () => {
@@ -504,15 +459,16 @@
         state.progressMode = 'member';
         switchView('progress');
       }));
-      box.querySelectorAll('[data-quick-remind]').forEach((b) => b.addEventListener('click', async () => {
-        b.disabled = true;
-        try {
-          await api(`/api/members/${b.dataset.quickRemind}/remind`, { method: 'POST', body: { kind: b.dataset.remindKind } });
-          toast('یادآوری ارسال شد ✓', 'ok');
-        } catch (err) {
-          toast(err.message, 'warn');
-          b.disabled = false;
-        }
+      box.querySelectorAll('[data-delete-member]').forEach((b) => b.addEventListener('click', () => {
+        const mem = MEMBERS.find((x) => x.id === Number(b.dataset.deleteMember));
+        confirmBox(`آیا شاگرد «${mem ? mem.full_name : ''}» و تمام سوابق او به‌طور کامل حذف شود؟`, async () => {
+          try {
+            await api('/api/members/' + b.dataset.deleteMember, { method: 'DELETE' });
+            toast('عضو با موفقیت حذف شد', 'ok');
+            await refreshBase();
+            draw();
+          } catch (err) { toast(err.message, 'warn'); }
+        }, 'حذف عضو');
       }));
     };
 
@@ -524,7 +480,6 @@
       clearTimeout(t);
       t = setTimeout(draw, 180);
     });
-    document.getElementById('discFilter').addEventListener('change', (e) => { state.memberDiscipline = e.target.value; draw(); });
     document.getElementById('beltFilter').addEventListener('change', (e) => { state.memberBelt = e.target.value; draw(); });
     document.getElementById('presenceFilter').addEventListener('change', (e) => { state.memberPresence = e.target.value; draw(); });
     document.getElementById('activeFilter').addEventListener('change', (e) => { state.memberActive = e.target.value; draw(); });
@@ -537,6 +492,7 @@
 
   function memberForm(existing) {
     const isEdit = !!existing;
+    const coachDisc = ME.discipline || ME.style || '';
     modal({
       title: isEdit ? 'ویرایش شاگرد' : 'ثبت شاگرد جدید',
       wide: true,
@@ -561,15 +517,16 @@
               <select name="gender"><option value="">—</option><option ${existing && existing.gender === 'مرد' ? 'selected' : ''}>مرد</option><option ${existing && existing.gender === 'زن' ? 'selected' : ''}>زن</option></select>
             </div>
             <div class="field"><label>رشته ورزشی</label>
-              <select name="discipline">
+              <select name="discipline" ${coachDisc ? 'disabled' : ''}>
                 <option value="">—</option>
-                ${(CFG.disciplines || ['کاراته', 'کراسفیت', 'بوکس', 'ژیمناستیک', 'موی تای']).map((d) => `<option ${(existing && (existing.discipline || existing.style) === d) ? 'selected' : ''}>${esc(d)}</option>`).join('')}
+                ${(CFG.disciplines || ['کاراته', 'کراسفیت', 'بوکس', 'ژیمناستیک', 'موی تای']).map((d) => `<option ${(existing ? (existing.discipline || existing.style) === d : coachDisc === d) ? 'selected' : ''}>${esc(d)}</option>`).join('')}
               </select>
+              ${coachDisc ? `<input type="hidden" name="discipline" value="${esc(coachDisc)}">` : ''}
             </div>
             <div class="field"><label>سابقه</label><input name="experience" value="${esc(existing ? existing.experience || '' : '')}"></div>
           </div>
           <div class="grid-2">
-            <div class="field"><label for="mBirthDate">تاریخ دقیق تولد (شمسی)</label><input id="mBirthDate" name="birth_date" class="en" dir="ltr" placeholder="۱۳۹۰/۰۵/۲۱" maxlength="10" value="${esc(UI.birthDateValue(existing && existing.birth_date))}"></div>
+            <div class="field"><label>تاریخ دقیق تولد (شمسی)</label>${renderJalaliPicker('birth_date', existing ? existing.birth_date : null, { minYear: 1320 })}</div>
             <div class="field"><label for="mBloodGroup">گروه خونی</label><select id="mBloodGroup" name="blood_group" dir="ltr"><option value="">نامشخص</option>${UI.BLOOD_GROUPS.map(group => `<option ${existing && existing.blood_group === group ? 'selected' : ''}>${group}</option>`).join('')}</select></div>
           </div>
           ${isEdit ? '' : `<div class="field"><label>رمز عبور اولیه</label><input name="password" class="en" placeholder="رمز اولیه را وارد کنید" required minlength="6"><div class="tiny">شاگرد می‌تواند بعداً از پنل خودش رمز را عوض کند.</div></div>`}
@@ -600,7 +557,8 @@
             } catch (err) { toast(err.message, 'warn', 5000); }
           }
         }
-      ]
+      ],
+      onMount: (overlay) => bindJalaliPickers(overlay)
     });
   }
 
@@ -609,9 +567,18 @@
     let d;
     try { d = await api('/api/members/' + id + '?year=' + state.progressYear); } catch (err) { closeModal(); return toast(err.message, 'warn'); }
     const m = d.member;
+    const attSum = d.attendanceSummary || { present: 0, absent: 0, excused: 0 };
+    const customScores = d.examItemScores || [];
+    const chartPoints = [];
+    for (let mo = 1; mo <= 12; mo += 1) {
+      const cell = d.progress[mo];
+      if (cell && cell.overall !== null && cell.overall !== undefined) {
+        chartPoints.push({ label: J.MONTHS[mo - 1], value: cell.overall });
+      }
+    }
 
     modal({
-      title: 'پروفایل شاگرد',
+      title: 'پرونده و مشخصات کامل شاگرد',
       wide: true,
       body: `
         <div class="row" style="gap:14px;margin-bottom:14px">
@@ -621,22 +588,31 @@
               <div class="bold" style="font-size:17px">${esc(m.full_name)}</div>
               ${presenceBadge(m, true)}
             </div>
-            <div class="tiny">@${esc(m.username)} · عضو از ${J.formatShort(m.created_at)}</div>
-            <div class="row" style="gap:6px;margin-top:6px">
+            <div class="tiny">@${esc(m.username)} · عضو از ${J.formatJalali(m.created_at)}</div>
+            <div class="row wrap" style="gap:6px;margin-top:6px">
               <span class="badge gold">${esc(m.belt || '—')}</span>
-              ${m.style ? `<span class="badge blue">${esc(m.style)}</span>` : ''}
+              ${m.discipline || m.style ? `<span class="badge blue">${esc(m.discipline || m.style)}</span>` : ''}
               ${m.experience ? `<span class="badge">${esc(m.experience)}</span>` : ''}
               ${m.active ? '' : '<span class="badge red">غیرفعال</span>'}
             </div>
           </div>
         </div>
 
-        <div class="row wrap" style="margin-bottom:16px;gap:12px;align-items:center">
-          <span>تاریخ تولد: <b dir="ltr">${esc(m.birth_date ? fa(UI.birthDateValue(m.birth_date)) : '—')}</b></span>
-          <span>گروه خونی: <b dir="ltr">${esc(m.blood_group || '—')}</b></span>
-          <span>بیمه ورزشی: ${m.has_insurance ? `<span class="badge green">ثبت شده</span> <button type="button" class="btn sm ghost" id="coachViewInsuranceBtn">مشاهده فایل بیمه</button>` : '<span class="badge dark">ثبت نشده</span>'}</span>
-          ${m.has_photo ? `<button type="button" class="btn sm ghost" id="coachViewPhotoBtn">مشاهده عکس پروفایل</button>` : ''}
+        <div class="card mb" style="background:var(--bg-2);margin-bottom:14px">
+          <div class="grid-4">
+            <div><span class="tiny muted">موبایل:</span> <b dir="ltr">${esc(m.phone || '—')}</b></div>
+            <div><span class="tiny muted">سن:</span> <b>${m.age ? fa(m.age) + ' سال' : '—'}</b></div>
+            <div><span class="tiny muted">قد / وزن:</span> <b>${m.height_cm ? fa(m.height_cm) : '—'} / ${m.weight_kg ? fa(m.weight_kg) : '—'}</b></div>
+            <div><span class="tiny muted">تاریخ تولد:</span> <b>${esc(m.birth_date ? fa(UI.birthDateValue(m.birth_date)) : '—')}</b></div>
+            <div><span class="tiny muted">جنسیت:</span> <b>${esc(m.gender || '—')}</b></div>
+            <div><span class="tiny muted">گروه خونی:</span> <b dir="ltr">${esc(m.blood_group || '—')}</b></div>
+            <div><span class="tiny muted">حضور / غیبت / موجه:</span> <b>${fa(attSum.present)} / ${fa(attSum.absent)} / ${fa(attSum.excused)}</b></div>
+            <div><span class="tiny muted">بیمه ورزشی:</span> ${m.has_insurance ? `<span class="badge green">ثبت شده</span> <button type="button" class="btn sm ghost" id="coachViewInsuranceBtn">مشاهده</button>` : '<span class="badge dark">ثبت نشده</span>'}</div>
+          </div>
+          ${m.notes ? `<div class="tiny" style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px"><b>یادداشت مربی:</b> ${esc(m.notes)}</div>` : ''}
+          ${m.has_photo ? `<div style="margin-top:8px"><button type="button" class="btn sm ghost" id="coachViewPhotoBtn">مشاهده عکس پروفایل</button></div>` : ''}
         </div>
+
         <div class="grid-4" style="margin-bottom:16px">
           ${statTile('میانگین سال', d.progress && Object.keys(d.progress).length ? fa(avgOf(d.progress)) : '—', `سال ${fa(d.year)}`, 'var(--gold)')}
           ${statTile('تمرین باز', fa(d.plans.filter((p) => p.status !== 'done').length), 'در انتظار انجام', 'var(--red)')}
@@ -644,10 +620,11 @@
           ${statTile('خودارزیابی', fa(d.reports.length), 'ثبت شده توسط شاگرد', 'var(--blue)')}
         </div>
 
-        <div class="card" style="background:var(--bg-2)">
-          <div class="card-title" style="margin-bottom:10px"><span class="dot"></span> جدول پیشرفت ${fa(d.year)}</div>
-          <div class="table-wrap"><table class="data compact">
-            <thead><tr><th>شاخص</th>${J.MONTHS.map((mn, i) => `<th>${esc(mn.slice(0, 4))}</th>`).join('')}</tr></thead>
+        <div class="card" style="background:var(--bg-2);margin-bottom:14px">
+          <div class="card-title" style="margin-bottom:10px"><span class="dot"></span> نتایج آزمون‌های ماهانه ولی سالانه و ماه به ماه (${fa(d.year)})</div>
+          ${renderDualCharts(chartPoints, { emptyText: 'نمره کل ماهانه‌ای برای نمودار ثبت نشده است.' })}
+          <div class="table-wrap" style="margin-top:12px"><table class="data compact">
+            <thead><tr><th>شاخص</th>${J.MONTHS.map((mn) => `<th>${esc(mn.slice(0, 4))}</th>`).join('')}</tr></thead>
             <tbody>
               ${METRICS.filter((x) => x.score).map((metric) => `<tr>
                 <td>${esc(metric.label)}</td>
@@ -661,6 +638,15 @@
           </table></div>
         </div>
 
+        ${customScores.length ? `
+          <div class="card" style="background:var(--bg-2);margin-bottom:14px">
+            <div class="card-title" style="margin-bottom:8px"><span class="dot" style="background:var(--gold)"></span> نمرات آیتم‌های تخصصی مربی</div>
+            <div class="table-wrap"><table class="data compact">
+              <thead><tr><th>آیتم آزمون</th><th>ماه</th><th>نمره</th><th>یادداشت</th></tr></thead>
+              <tbody>${customScores.map((s) => `<tr><td>${esc(s.item_title)}</td><td>${esc(J.MONTHS[s.month - 1])}</td><td><b>${fa(s.score)} / ${fa(s.max_score)}</b></td><td class="tiny">${esc(s.note || '—')}</td></tr>`).join('')}</tbody>
+            </table></div>
+          </div>` : ''}
+
         <div class="card mt" style="background:var(--bg-2)">
           <div class="card-title" style="margin-bottom:10px"><span class="dot" style="background:var(--blue)"></span> تمرینات</div>
           ${d.plans.length ? d.plans.map((p) => `
@@ -670,21 +656,22 @@
                 <div class="tiny">${esc(p.category)} ${p.due_on ? '· مهلت ' + J.formatShort(p.due_on) : ''} ${p.member_note ? '· ' + esc(p.member_note) : ''}</div>
               </div>
               <span class="badge ${STATUS[p.status].cls}">${esc(STATUS[p.status].label)}</span>
-            </div>`).join('') : emptyHTML('تمرینی برای این شاگرد ارسال نشده', '⚑')}
-        </div>
-
-        <div class="card mt" style="background:var(--bg-2)">
-          <div class="card-title" style="margin-bottom:10px"><span class="dot" style="background:var(--gold)"></span> خودارزیابی‌ها</div>
-          ${d.reports.length ? d.reports.map((r) => `
-            <div class="list-item"><div class="grow">
-              <div class="title">${esc(J.MONTHS[r.month - 1])} ${fa(r.year)} — ${fa(r.sessions)} جلسه</div>
-              <div class="tiny">${esc(r.feeling || '')} ${r.note ? '· ' + esc(r.note) : ''}</div>
-            </div></div>`).join('') : emptyHTML('خودارزیابی ثبت نشده', '✎')}
+            </div>`).join('') : emptyHTML('تمرینی برای این شاگرد ارسال نشده', 'plans')}
         </div>`,
       actions: [
         { label: 'بستن', class: 'ghost', onClick: closeModal },
+        {
+          label: 'حذف عضو', class: 'danger', onClick: () => {
+            confirmBox(`آیا شاگرد «${m.full_name}» به‌طور کامل حذف شود؟`, async () => {
+              await api('/api/members/' + m.id, { method: 'DELETE' });
+              toast('عضو حذف شد', 'ok');
+              closeModal();
+              await refreshBase();
+              if (state.view === 'members') switchView('members');
+            }, 'حذف عضو');
+          }
+        },
         { label: 'بازنشانی رمز', class: '', onClick: () => resetPassword(m) },
-        { label: 'ورود به پنل شاگرد', class: '', onClick: () => impersonate(m) },
         { label: 'ویرایش اطلاعات', class: 'primary', onClick: () => memberForm(m) }
       ],
       onMount: (overlay) => {
@@ -713,7 +700,7 @@
                 title: 'بیمه ورزشی — ' + m.full_name,
                 wide: true,
                 body: isPdf
-                  ? `<div class="stack" style="gap:12px"><p class="small">فایل PDF ثبت‌شده: <b>${esc(ins.file_name || 'insurance.pdf')}</b></p><a href="${esc(ins.file_data)}" download="${esc(ins.file_name || 'insurance.pdf')}" class="btn primary">دانلود / باز کردن فایل PDF</a></div>`
+                  ? `<div class="stack" style="gap:12px"><p class="small">فایل PDF ثبت‌شده: <b>${esc(ins.file_name || 'insurance.pdf')}</b></p><a href="${esc(ins.file_data)}" download="${esc(ins.file_name || 'insurance.pdf')}" class="btn primary">دانلود فایل PDF</a></div>`
                   : `<div style="text-align:center"><img src="${esc(ins.file_data)}" decoding="async" alt="بیمه ورزشی" style="max-width:100%;max-height:70vh;border-radius:12px"></div>`,
                 actions: [{ label: 'بستن', class: 'ghost', onClick: closeModal }]
               });
@@ -733,7 +720,7 @@
     modal({
       title: 'بازنشانی رمز عبور',
       body: `<p class="muted small">رمز جدید برای <b>${esc(m.full_name)}</b>:</p>
-        <div class="field"><input id="np" class="en" placeholder="رمز اولیه را وارد کنید" required minlength="6"></div>`,
+        <div class="field"><input id="np" class="en" placeholder="رمز جدید را وارد کنید" required minlength="6"></div>`,
       actions: [
         { label: 'انصراف', class: 'ghost', onClick: closeModal },
         {
@@ -749,15 +736,6 @@
     });
   }
 
-  async function impersonate(m) {
-    try {
-      const r = await api(`/api/members/${m.id}/impersonate`, { method: 'POST' });
-      const url = `${membersUrl.replace(/\/$/, '')}/impersonate?token=${encodeURIComponent(r.token)}`;
-      window.open(url, '_blank', 'noopener');
-      toast('پنل شاگرد در تب جدید باز شد', 'ok');
-    } catch (err) { toast(err.message, 'warn'); }
-  }
-
   /* ================================ تمرینات =============================== */
 
   async function renderPlans(box) {
@@ -769,7 +747,7 @@
           <button class="btn primary" id="newPlanBtn">+ ارسال تمرین جدید</button>
         </div>
         <div class="stack" id="plansList">
-          ${d.plans.length ? d.plans.map(planCard).join('') : emptyHTML('هنوز تمرینی ارسال نشده است', '⚑')}
+          ${d.plans.length ? d.plans.map(planCard).join('') : emptyHTML('هنوز تمرینی ارسال نشده است', 'plans')}
         </div>
       </div>`;
     document.getElementById('newPlanBtn').addEventListener('click', () => planForm());
@@ -822,6 +800,7 @@
   function planForm(existing) {
     const isEdit = !!existing;
     const selected = isEdit ? existing.assignments.map((a) => a.user_id) : [];
+    const coachDisc = ME.discipline || ME.style || '';
     modal({
       title: isEdit ? 'ویرایش تمرین' : 'ارسال تمرین جدید',
       wide: true,
@@ -833,10 +812,11 @@
           </div>
           <div class="grid-3">
             <div class="field"><label>رشته ورزشی</label>
-              <select name="sport">
+              <select name="sport" ${coachDisc ? 'disabled' : ''}>
                 <option value="">—</option>
-                ${(CFG.disciplines || ['کاراته', 'کراسفیت', 'بوکس', 'ژیمناستیک', 'موی تای']).map((d) => `<option ${existing && existing.sport === d ? 'selected' : ''}>${esc(d)}</option>`).join('')}
+                ${(CFG.disciplines || ['کاراته', 'کراسفیت', 'بوکس', 'ژیمناستیک', 'موی تای']).map((d) => `<option ${(existing ? existing.sport === d : coachDisc === d) ? 'selected' : ''}>${esc(d)}</option>`).join('')}
               </select>
+              ${coachDisc ? `<input type="hidden" name="sport" value="${esc(coachDisc)}">` : ''}
             </div>
             <div class="field"><label>دسته</label>
               <select name="category">${['تمرین', 'بدنسازی', 'تکنیک', 'کاتا', 'مبارزه', 'کشش و انعطاف'].map((c) => `<option ${existing && existing.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
@@ -845,10 +825,7 @@
               <select name="difficulty">${['سبک', 'متوسط', 'سنگین'].map((c) => `<option ${existing && existing.difficulty === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
             </div>
           </div>
-          <div class="grid-2">
-            <div class="field"><label>مدت زمان</label><input name="duration" value="${esc(existing ? existing.duration || '' : '')}" placeholder="۶۰ دقیقه"></div>
-            <div class="field"><label>مهلت انجام (شمسی)</label>${jalaliDateField('due', existing ? existing.due_on : null)}</div>
-          </div>
+          <div class="field"><label>مهلت انجام (شمسی)</label>${renderJalaliPicker('due_on', existing ? existing.due_on : null)}</div>
           <div class="field"><label>شرح تمرین</label>
             <textarea name="body" rows="5" placeholder="حرکت‌ها، تعداد ست و تکرار...">${esc(existing ? existing.body || '' : '')}</textarea>
           </div>
@@ -863,7 +840,6 @@
             const f = overlay.querySelector('#planForm');
             const data = {};
             new FormData(f).forEach((v, k) => { data[k] = v; });
-            data.due_on = readJalaliDate(overlay, 'due');
             if (isEdit) {
               try {
                 await api('/api/plans/' + existing.id, { method: 'PUT', body: data });
@@ -883,9 +859,9 @@
             } catch (err) { toast(err.message, 'warn', 5000); }
           }
         }
-      ]
+      ],
+      onMount: (overlay) => { bindJalaliPickers(overlay); wireMemberPicker(overlay); }
     });
-    wireMemberPicker();
   }
 
   async function planDetail(id) {
@@ -962,8 +938,6 @@
     });
   }
 
-  /* ------------------------ انتخاب شاگرد (مشترک) ------------------------ */
-
   function memberPicker(selected) {
     return `<div class="field">
       <label>گیرندگان</label>
@@ -983,9 +957,7 @@
     const overlay = scope || document.querySelector('.overlay') || document;
     const all = overlay.querySelector('#pickAll');
     const boxes = () => [...overlay.querySelectorAll('.pick')];
-    if (all) {
-      all.addEventListener('change', () => boxes().forEach((b) => { b.checked = all.checked; }));
-    }
+    if (all) all.addEventListener('change', () => boxes().forEach((b) => { b.checked = all.checked; }));
     const search = overlay.querySelector('#pickSearch');
     if (search) {
       search.addEventListener('input', () => {
@@ -1002,55 +974,29 @@
     return [...root.querySelectorAll('.pick:checked')].map((b) => Number(b.value));
   }
 
-  /* --------------------------- انتخاب تاریخ شمسی -------------------------- */
-
-  function jalaliDateField(name, isoValue) {
-    const today = J.toJalali(new Date());
-    let jy = today.jy; let jm = today.jm; let jd = today.jd;
-    if (isoValue) {
-      const d = new Date(isoValue);
-      if (!Number.isNaN(d.getTime())) { const t = J.toJalali(d); jy = t.jy; jm = t.jm; jd = t.jd; }
-    }
-    const hasValue = !!isoValue;
-    const years = [];
-    for (let y = CFG.jalaliYear - 2; y <= CFG.jalaliYear + 2; y += 1) years.push(y);
-    return `<div class="row" style="gap:6px" data-jdate="${name}">
-      <select data-j="d">${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}" ${jd === i + 1 ? 'selected' : ''}>${fa(i + 1)}</option>`).join('')}</select>
-      <select data-j="m">${J.MONTHS.map((mn, i) => `<option value="${i + 1}" ${jm === i + 1 ? 'selected' : ''}>${esc(mn)}</option>`).join('')}</select>
-      <select data-j="y"><option value="" ${hasValue ? '' : 'selected'}>بدون مهلت</option>${years.map((y) => `<option value="${y}" ${jy === y ? 'selected' : ''}>${fa(y)}</option>`).join('')}</select>
-    </div>`;
-  }
-
-  function readJalaliDate(root, name) {
-    const box = root.querySelector(`[data-jdate="${name}"]`);
-    if (!box) return null;
-    const yRaw = box.querySelector('[data-j="y"]').value;
-    if (!yRaw) return null;
-    const y = Number(yRaw);
-    const m = Number(box.querySelector('[data-j="m"]').value);
-    const d = Number(box.querySelector('[data-j="d"]').value);
-    return J.toGregorianISO(y, m, d);
-  }
-
-  /* ============================= جدول پیشرفت ============================= */
+  /* ============================= جدول پیشرفت و آیتم‌های آزمون ============================= */
 
   async function renderProgress(box) {
     const years = YEARS.length ? YEARS : [CFG.jalaliYear];
     box.innerHTML = `
-      <div class="card">
-        <div class="card-head wrap">
-          <div class="card-title"><span class="dot"></span> جدول پیشرفت شاگردان</div>
-          <div class="row wrap" style="gap:8px">
-            <div class="chip-row">
-              <button class="chip ${state.progressMode === 'member' ? 'active' : ''}" data-mode="member">جدول یک شاگرد (ماهانه)</button>
-              <button class="chip ${state.progressMode === 'club' ? 'active' : ''}" data-mode="club">نمای کلی باشگاه (سالانه)</button>
+      <div class="stack" style="gap:16px">
+        <div class="card">
+          <div class="card-head wrap">
+            <div class="card-title"><span class="dot"></span> نتایج آزمون‌های ماهانه ولی سالانه و ماه به ماه</div>
+            <div class="row wrap" style="gap:8px">
+              <div class="chip-row">
+                <button class="chip ${state.progressMode === 'member' ? 'active' : ''}" data-mode="member">جدول یک شاگرد (ماهانه)</button>
+                <button class="chip ${state.progressMode === 'club' ? 'active' : ''}" data-mode="club">نمای کلی باشگاه (سالانه)</button>
+              </div>
+              <select id="yearSel" style="width:120px">${years.map((y) => `<option value="${y}" ${y === state.progressYear ? 'selected' : ''}>سال ${fa(y)}</option>`).join('')}</select>
+              <button class="btn sm" id="exportCsv">خروجی سالانه (CSV)</button>
+              <button class="btn sm ghost" id="exportFullCsv">خروجی کامل شاخص‌ها (CSV)</button>
             </div>
-            <select id="yearSel" style="width:120px">${years.map((y) => `<option value="${y}" ${y === state.progressYear ? 'selected' : ''}>سال ${fa(y)}</option>`).join('')}</select>
-            <button class="btn sm" id="exportCsv">خروجی سالانه (CSV)</button>
-            <button class="btn sm ghost" id="exportFullCsv">خروجی کامل شاخص‌ها (CSV)</button>
           </div>
+          <div id="progressBody">${loadingHTML()}</div>
         </div>
-        <div id="progressBody">${loadingHTML()}</div>
+
+        <div class="card" id="examItemsManagerCard"></div>
       </div>`;
 
     box.querySelectorAll('[data-mode]').forEach((c) => c.addEventListener('click', () => {
@@ -1068,26 +1014,137 @@
       downloadFile('/api/export/progress?detail=full&year=' + state.progressYear, `progress-full-${state.progressYear}.csv`);
     });
 
-    if (state.progressMode === 'club') await renderClubMatrix(document.getElementById('progressBody'));
-    else await renderMemberGrid(document.getElementById('progressBody'));
+    await Promise.all([
+      state.progressMode === 'club'
+        ? renderClubMatrix(document.getElementById('progressBody'))
+        : renderMemberGrid(document.getElementById('progressBody')),
+      renderExamItemsManager(document.getElementById('examItemsManagerCard'))
+    ]);
+  }
+
+  async function renderExamItemsManager(container) {
+    const res = await api('/api/exam-items');
+    EXAM_ITEMS = res.items || [];
+    container.innerHTML = `
+      <div class="card-head wrap">
+        <div class="card-title"><span class="dot" style="background:var(--gold)"></span> مدیریت آیتم‌های آزمون من</div>
+        <div class="row wrap" style="gap:8px">
+          <button type="button" class="btn sm ghost" id="resetDefaultExamItemsBtn">بازگردانی آیتم‌های پیش‌فرض (استقامت، قدرت، تکنیک، انضباط، انعطاف)</button>
+        </div>
+      </div>
+      <p class="tiny muted" style="margin-bottom:10px">آیتم‌های زیر مخصوص رشته شما هستند؛ می‌توانید آیتم جدید اضافه کنید یا آن‌ها را ویرایش و حذف نمایید.</p>
+      <form id="addExamItemForm" class="row wrap" style="gap:8px;margin-bottom:14px">
+        <input type="text" name="title" required maxlength="80" placeholder="نام آیتم جدید (مثلاً سرعت یا کاتا)..." style="flex:1;min-width:180px">
+        <input type="number" name="max_score" min="1" max="1000" value="100" style="width:110px" title="حداکثر نمره">
+        <button type="submit" class="btn sm primary">+ افزودن آیتم</button>
+      </form>
+      <div class="row wrap" style="gap:8px">
+        ${EXAM_ITEMS.length ? EXAM_ITEMS.map((item) => `
+          <div class="badge dark" style="padding:8px 12px;display:inline-flex;align-items:center;gap:8px">
+            <b>${esc(item.title)}</b> <span class="tiny">(از ${fa(item.max_score)})</span>
+            <button type="button" class="btn sm ghost" data-edit-item="${item.id}" style="min-height:26px;padding:2px 8px">ویرایش</button>
+            <button type="button" class="btn sm danger" data-del-item="${item.id}" style="min-height:26px;padding:2px 8px">✕</button>
+          </div>`).join('') : '<span class="tiny muted">آیتمی ثبت نشده است.</span>'}
+      </div>`;
+
+    container.querySelector('#addExamItemForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        await api('/api/exam-items', {
+          method: 'POST',
+          body: { title: fd.get('title'), max_score: Number(fd.get('max_score') || 100) }
+        });
+        toast('آیتم آزمون اضافه شد ✓', 'ok');
+        await renderExamItemsManager(container);
+        if (state.progressMode === 'member') await renderMemberGrid(document.getElementById('progressBody'));
+      } catch (err) { toast(err.message, 'warn'); }
+    });
+
+    container.querySelector('#resetDefaultExamItemsBtn').addEventListener('click', async () => {
+      await api('/api/exam-items/reset-defaults', { method: 'POST', body: {} });
+      toast('۵ آیتم اصلی آزمون آمادگی جسمانی بازگردانی شد ✓', 'ok');
+      await renderExamItemsManager(container);
+      if (state.progressMode === 'member') await renderMemberGrid(document.getElementById('progressBody'));
+    });
+
+    container.querySelectorAll('[data-edit-item]').forEach((btn) => btn.addEventListener('click', () => {
+      const item = EXAM_ITEMS.find((x) => x.id === Number(btn.dataset.editItem));
+      if (!item) return;
+      modal({
+        title: 'ویرایش آیتم آزمون',
+        body: `<form id="editItemForm" class="col" style="gap:10px">
+          <div class="field"><label>عنوان آیتم *</label><input name="title" value="${esc(item.title)}" required></div>
+          <div class="field"><label>سقف نمره</label><input name="max_score" type="number" min="1" max="1000" value="${item.max_score}"></div>
+        </form>`,
+        actions: [
+          { label: 'انصراف', class: 'ghost', onClick: closeModal },
+          {
+            label: 'ذخیره', class: 'primary', onClick: async (ov) => {
+              const f = ov.querySelector('#editItemForm');
+              await api('/api/exam-items/' + item.id, { method: 'PUT', body: { title: f.title.value, max_score: Number(f.max_score.value || 100) } });
+              closeModal();
+              toast('آیتم به‌روزرسانی شد', 'ok');
+              await renderExamItemsManager(container);
+              if (state.progressMode === 'member') await renderMemberGrid(document.getElementById('progressBody'));
+            }
+          }
+        ]
+      });
+    }));
+
+    container.querySelectorAll('[data-del-item]').forEach((btn) => btn.addEventListener('click', () => {
+      confirmBox('این آیتم آزمون حذف شود؟', async () => {
+        await api('/api/exam-items/' + btn.dataset.delItem, { method: 'DELETE' });
+        toast('آیتم حذف شد', 'ok');
+        await renderExamItemsManager(container);
+        if (state.progressMode === 'member') await renderMemberGrid(document.getElementById('progressBody'));
+      }, 'حذف آیتم');
+    }));
   }
 
   async function renderMemberGrid(target) {
+    if (!MEMBERS.length) {
+      target.innerHTML = emptyHTML('شاگردی در رشته شما ثبت نشده است', 'people');
+      return;
+    }
     const picker = `
       <div class="row wrap" style="gap:10px;margin-bottom:14px">
         <select id="memberSel" style="min-width:min(230px, 100%);max-width:100%">
           ${MEMBERS.map((m) => `<option value="${m.id}" ${m.id === state.progressUserId ? 'selected' : ''}>${esc(m.full_name)} — ${esc(m.belt || '')}</option>`).join('')}
         </select>
-        <span class="tiny">روی سرستون هر ماه کلیک کنید تا یادداشت و جزئیات را ثبت کنید. تغییر اعداد بلافاصله ذخیره می‌شود.</span>
+        <select id="monthCustomSel" style="width:130px">
+          ${J.MONTHS.map((mn, idx) => `<option value="${idx + 1}" ${state.progressMonth === (idx + 1) ? 'selected' : ''}>${esc(mn)}</option>`).join('')}
+        </select>
+        <span class="tiny">روی سرستون هر ماه کلیک کنید تا یادداشت را ثبت کنید؛ تغییر اعداد بلافاصله ذخیره می‌شود.</span>
       </div>`;
     target.innerHTML = picker + loadingHTML();
     document.getElementById('memberSel').addEventListener('change', (e) => {
       state.progressUserId = Number(e.target.value);
       renderMemberGrid(target);
     });
+    document.getElementById('monthCustomSel').addEventListener('change', (e) => {
+      state.progressMonth = Number(e.target.value);
+      renderMemberGrid(target);
+    });
 
     const d = await api(`/api/progress?user_id=${state.progressUserId}&year=${state.progressYear}`);
-    const p = d.progress;
+    const p = d.progress || {};
+    const customItems = d.examItems || EXAM_ITEMS;
+    const customScores = d.examItemScores || [];
+    const monthScoresMap = new Map(customScores.filter((s) => s.month === state.progressMonth).map((s) => [s.item_id, s]));
+
+    const chartPoints = [];
+    for (let mo = 1; mo <= 12; mo += 1) {
+      if (p[mo] && p[mo].overall !== null && p[mo].overall !== undefined) {
+        chartPoints.push({ label: J.MONTHS[mo - 1], value: p[mo].overall });
+      }
+    }
+
+    const chartsHtml = `
+      <div style="margin-bottom:16px">
+        ${renderDualCharts(chartPoints, { emptyText: 'هنوز نمره کل ماهانه‌ای برای ترسیم نمودار این شاگرد ثبت نشده است.' })}
+      </div>`;
 
     const grid = `
       <div class="table-wrap"><table class="data compact" id="progressGrid">
@@ -1102,7 +1159,7 @@
               const cell = p[i + 1];
               const v = cell ? cell[metric.key] : null;
               return `<td><input type="number" data-m="${i + 1}" data-k="${metric.key}" value="${v === null || v === undefined ? '' : v}"
-                min="${metric.key === 'sessions' ? 0 : 0}" max="${metric.max}" step="${metric.key === 'weight_kg' ? '0.1' : '1'}"
+                min="0" max="${metric.max}" step="${metric.key === 'weight_kg' ? '0.1' : '1'}"
                 style="width:62px;text-align:center"></td>`;
             }).join('')}
           </tr>`).join('')}
@@ -1124,6 +1181,23 @@
         </tbody>
       </table></div>`;
 
+    const customScoringHtml = customItems.length ? `
+      <div class="card mt" style="background:var(--bg-2)">
+        <div class="card-head wrap">
+          <div class="card-title"><span class="dot" style="background:var(--gold)"></span> نمره‌دهی آیتم‌های آزمون (${esc(J.MONTHS[state.progressMonth - 1])} ${fa(state.progressYear)})</div>
+          <button type="button" class="btn sm primary" id="saveCustomScoresBtn">ذخیره نمرات آیتم‌ها</button>
+        </div>
+        <div class="grid-3">
+          ${customItems.map((it) => {
+            const sc = monthScoresMap.get(it.id);
+            return `<div class="field">
+              <label>${esc(it.title)} <span class="tiny">(از ${fa(it.max_score)})</span></label>
+              <input type="number" class="custom-item-score" data-item-id="${it.id}" min="0" max="${it.max_score}" step="0.5" value="${sc ? sc.score : ''}" placeholder="نمره...">
+            </div>`;
+          }).join('')}
+        </div>
+      </div>` : '';
+
     const reportsHTML = d.selfReports.length ? `
       <div class="card mt" style="background:var(--bg-2)">
         <div class="card-title" style="margin-bottom:8px"><span class="dot" style="background:var(--gold)"></span> خودارزیابی شاگرد در این سال</div>
@@ -1133,11 +1207,31 @@
         </div></div>`).join('')}
       </div>` : '';
 
-    target.innerHTML = picker + grid + reportsHTML;
+    target.innerHTML = picker + chartsHtml + grid + customScoringHtml + reportsHTML;
 
     document.getElementById('memberSel').addEventListener('change', (e) => {
       state.progressUserId = Number(e.target.value);
       renderMemberGrid(target);
+    });
+    document.getElementById('monthCustomSel').addEventListener('change', (e) => {
+      state.progressMonth = Number(e.target.value);
+      renderMemberGrid(target);
+    });
+
+    target.querySelector('#saveCustomScoresBtn')?.addEventListener('click', async () => {
+      const entries = [];
+      target.querySelectorAll('.custom-item-score').forEach((inp) => {
+        if (inp.value === '') return;
+        entries.push({ item_id: Number(inp.dataset.itemId), score: Number(inp.value) });
+      });
+      if (!entries.length) return toast('حداقل یک نمره وارد کنید', 'warn');
+      try {
+        await api('/api/exam-item-scores', {
+          method: 'PUT',
+          body: { user_id: state.progressUserId, year: state.progressYear, month: state.progressMonth, entries }
+        });
+        toast('نمرات آیتم‌های آزمون ذخیره شد ✓', 'ok');
+      } catch (err) { toast(err.message, 'warn'); }
     });
 
     target.querySelectorAll('#progressGrid [data-month]').forEach((th) => {
@@ -1229,19 +1323,25 @@
   async function renderClubMatrix(target) {
     const d = await api('/api/progress/club?year=' + state.progressYear);
     const rows = d.rows;
-    if (!rows.length) { target.innerHTML = emptyHTML('شاگردی ثبت نشده است'); return; }
+    if (!rows.length) { target.innerHTML = emptyHTML('شاگردی ثبت نشده است', 'people'); return; }
 
     const monthAvg = [];
+    const chartPoints = [];
     for (let m = 1; m <= 12; m += 1) {
       const vals = rows.map((r) => (r.months[m] ? r.months[m].overall : null)).filter((v) => v !== null && v !== undefined);
-      monthAvg.push(vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null);
+      const val = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+      monthAvg.push(val);
+      if (val !== null) chartPoints.push({ label: J.MONTHS[m - 1], value: val });
     }
 
     target.innerHTML = `
+      <div style="margin-bottom:16px">
+        ${renderDualCharts(chartPoints, { emptyText: 'داده‌ای برای رسم نمودارهای سالانه ثبت نشده است.' })}
+      </div>
       <div class="table-wrap"><table class="data compact">
         <thead><tr>
           <th style="min-width:170px">شاگرد</th><th>کمربند</th>
-          ${J.MONTHS.map((mn, i) => `<th style="min-width:58px">${esc(mn.slice(0, 4))}</th>`).join('')}
+          ${J.MONTHS.map((mn) => `<th style="min-width:58px">${esc(mn.slice(0, 4))}</th>`).join('')}
           <th>میانگین</th>
         </tr></thead>
         <tbody>
@@ -1256,13 +1356,13 @@
             <td><span class="heat ${heatClass(r.avg)}">${r.avg === null ? '—' : fa(r.avg)}</span></td>
           </tr>`).join('')}
           <tr style="background:var(--panel)">
-            <td class="bold">میانگین باشگاه</td><td></td>
+            <td class="bold">میانگین رشته</td><td></td>
             ${monthAvg.map((v) => `<td><span class="heat ${heatClass(v)}">${v === null ? '—' : fa(v)}</span></td>`).join('')}
             <td></td>
           </tr>
         </tbody>
       </table></div>
-      <p class="tiny" style="margin-top:10px">روی هر خانه کلیک کنید تا نمره آن ماه را ثبت یا ویرایش کنید. رنگ خانه‌ها نشان‌دهنده سطح نمره است.</p>`;
+      <p class="tiny" style="margin-top:10px">روی هر خانه کلیک کنید تا نمره آن ماه را ثبت یا ویرایش کنید.</p>`;
 
     target.querySelectorAll('[data-cell]').forEach((c) => {
       c.addEventListener('click', () => {
@@ -1306,7 +1406,7 @@
       <div class="card" style="background:var(--bg-2);margin-bottom:12px">
         <div class="row between wrap" style="gap:10px">
           <div class="grow">
-            <div class="bold">${a.pinned ? '📌 ' : ''}${esc(a.title)}</div>
+            <div class="bold">${a.pinned ? '<span class="badge gold">سنجاق</span> ' : ''}${esc(a.title)}</div>
             <div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">
               <span class="badge blue">${esc(a.category)}</span>
               <span class="badge dark">${J.formatJalali(a.created_at, true)}</span>
@@ -1321,7 +1421,7 @@
           </div>
         </div>
         <div class="small muted" style="margin-top:10px;white-space:pre-line">${esc(a.body)}</div>
-      </div>`).join('') : emptyHTML('اطلاعیه‌ای منتشر نشده است', '✦');
+      </div>`).join('') : emptyHTML('اطلاعیه‌ای منتشر نشده است', 'announcements');
 
     target.querySelectorAll('[data-ann-del]').forEach((b) => b.addEventListener('click', () => {
       confirmBox('این اطلاعیه حذف شود؟', async () => {
@@ -1388,7 +1488,7 @@
   function renderDirectMessage(target) {
     target.innerHTML = `
       <form id="msgForm" class="col" style="gap:13px">
-        <div class="hint">پیام مستقیم فقط به شکل اعلان در پنل شاگرد نمایش داده می‌شود (مناسب یادآوری شخصی).</div>
+        <div class="hint">پیام مستقیم فقط به شکل اعلان در پنل شاگرد نمایش داده می‌شود.</div>
         <div class="field"><label>عنوان پیام *</label><input name="title" required placeholder="مثلاً: جلسه فوق‌العاده پنجشنبه"></div>
         <div class="field"><label>متن پیام</label><textarea name="body" rows="4"></textarea></div>
         ${memberPicker([])}
@@ -1420,7 +1520,7 @@
           ${n.body ? `<div class="tiny">${esc(n.body)}</div>` : ''}
         </div>
         <span class="tiny nowrap">${J.timeAgo(n.created_at)}</span>
-      </div>`).join('') : emptyHTML('رویدادی ثبت نشده است', '🔔');
+      </div>`).join('') : emptyHTML('رویدادی ثبت نشده است', 'bell');
     if (d.unread) {
       await api('/api/notifications/read', { method: 'POST' });
       pollBell();
@@ -1441,7 +1541,7 @@
             </div>
             <div class="grid-2">
               <div class="field"><label>درجه / کمربند</label><input name="belt" value="${esc(ME.belt || '')}"></div>
-              <div class="field"><label>سبک</label><input name="style" value="${esc(ME.style || '')}"></div>
+              <div class="field"><label>رشته تخصصی</label><input value="${esc(ME.discipline || ME.style || 'ثبت نشده')}" disabled></div>
             </div>
             <div class="field"><label>درباره مربی</label><textarea name="notes" rows="3">${esc(ME.notes || '')}</textarea></div>
             <div><button class="btn primary" type="submit">ذخیره</button></div>
@@ -1459,18 +1559,11 @@
           </div>
 
           <div class="card">
-            <div class="card-head"><div class="card-title"><span class="dot" style="background:var(--blue)"></span> اتصال به سایت شاگردان</div></div>
-            <p class="small muted">سایت دوم (پنل شاگردان) روی همین دیتابیس اجرا می‌شود. هر شاگردی که اینجا ثبت کنید، بلافاصله در سایت دوم قابل ورود است.</p>
-            <a class="btn" href="${esc(membersUrl)}" target="_blank" rel="noopener">باز کردن سایت شاگردان ↗</a>
-            <div class="tiny mt-s">آدرس: <span class="en">${esc(membersUrl)}</span></div>
-          </div>
-
-          <div class="card">
             <div class="card-head"><div class="card-title"><span class="dot" style="background:var(--green)"></span> درباره سامانه</div></div>
             <ul class="small muted" style="margin:0;padding-inline-start:18px">
-              <li>داده‌ها در دیتابیس SQLite روی سرور ذخیره می‌شوند و با خاموش/روشن شدن سرویس از بین نمی‌روند.</li>
-              <li>تاریخ‌ها به شمسی ذخیره و نمایش داده می‌شوند.</li>
-              <li>هر تغییر در جدول پیشرفت، برای شاگرد اطلاع‌رسانی می‌شود.</li>
+              <li>دسترسی هر مربی به شاگردان، کلاس‌ها و آزمون‌های رشته خود محدود است.</li>
+              <li>تاریخ‌ها به صورت کامل به شمسی (جلالی) ثبت و نمایش داده می‌شوند.</li>
+              <li>گزارش‌های حضور و غیاب بلافاصله برای مدیریت باشگاه ارسال می‌شوند.</li>
             </ul>
           </div>
         </div>
@@ -1482,8 +1575,7 @@
       new FormData(e.target).forEach((v, k) => { data[k] = v; });
       try {
         const r = await api('/api/me', { method: 'PUT', body: data });
-        const me = { user: r.user };
-        ME = me.user;
+        ME = r.user;
         document.getElementById('meAvatar').innerHTML = avatar(ME);
         toast('اطلاعات مربی ذخیره شد', 'ok');
       } catch (err) { toast(err.message, 'warn'); }
@@ -1492,10 +1584,7 @@
     box.querySelector('#passForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
-        await api('/api/password', {
-          method: 'POST',
-          body: { current: e.target.current.value, next: e.target.next.value }
-        });
+        await api('/api/password', { method: 'POST', body: { current: e.target.current.value, next: e.target.next.value } });
         toast('رمز عبور تغییر کرد', 'ok');
         e.target.reset();
       } catch (err) { toast(err.message, 'warn', 5000); }
@@ -1518,7 +1607,7 @@
         dot.classList.add('hidden');
         cntNews.classList.add('hidden');
       }
-    } catch (err) { /* نادیده */ }
+    } catch {}
   }
 
   async function bellBox() {
@@ -1530,7 +1619,7 @@
           <span class="badge ${n.read ? 'dark' : 'red'}">${n.read ? '—' : 'جدید'}</span>
           <div class="grow"><div class="title">${esc(n.title)}</div>${n.body ? `<div class="tiny">${esc(n.body)}</div>` : ''}</div>
           <span class="tiny nowrap">${J.timeAgo(n.created_at)}</span>
-        </div>`).join('') : emptyHTML('اعلانی ندارید', '🔔')}</div>`,
+        </div>`).join('') : emptyHTML('اعلانی ندارید', 'bell')}</div>`,
       actions: [{ label: 'بستن', class: 'ghost', onClick: closeModal }]
     });
     if (d.unread) {

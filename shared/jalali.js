@@ -171,6 +171,41 @@ function jalaliOfNow() {
   return { year: j.jy, month: j.jm };
 }
 
+/** تبدیل تاریخ شمسی (۱۴۰۵/۰۶/۱۲) یا میلادی (2026-09-03) به ISO میلادی YYYY-MM-DD */
+function parseAnyToIso(raw) {
+  if (raw === undefined || raw === null) return null;
+  const s = enNum(String(raw)).trim();
+  if (!s) return null;
+  const m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (!m) throw Object.assign(new Error('تاریخ معتبر نیست'), { status: 400 });
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  if (y >= 1300 && y <= 1600) {
+    if (mo < 1 || mo > 12 || d < 1 || d > jalaliMonthLength(y, mo)) {
+      throw Object.assign(new Error('تاریخ شمسی معتبر نیست'), { status: 400 });
+    }
+    const g = d2g(j2d(y, mo, d));
+    return `${String(g.gy).padStart(4, '0')}-${pad2(g.gm)}-${pad2(g.gd)}`;
+  }
+  if (y >= 1900 && y <= 2200) {
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) {
+      throw Object.assign(new Error('تاریخ معتبر نیست'), { status: 400 });
+    }
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    if (!Number.isFinite(dt.getTime()) || dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== mo || dt.getUTCDate() !== d) {
+      throw Object.assign(new Error('تاریخ معتبر نیست'), { status: 400 });
+    }
+    return `${String(y).padStart(4, '0')}-${pad2(mo)}-${pad2(d)}`;
+  }
+  throw Object.assign(new Error('تاریخ معتبر نیست'), { status: 400 });
+}
+
+function formatJalaliDateTime(input) {
+  if (!input) return '—';
+  const dt = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(dt.getTime())) return '—';
+  return formatJalali(dt, true);
+}
+
 module.exports = {
   JALALI_MONTHS,
   WEEKDAYS,
@@ -183,6 +218,8 @@ module.exports = {
   pad2,
   formatJalali,
   formatJalaliShort,
+  formatJalaliDateTime,
+  parseAnyToIso,
   jalaliWeekday,
   todayJalali,
   jalaliOfNow,

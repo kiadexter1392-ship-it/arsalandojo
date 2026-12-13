@@ -85,7 +85,7 @@ async function main() {
   assert.match(styleCss, /minmax\(min\(220px,\s*100%\),\s*1fr\)/, '.contact-grid must clamp at 320px');
   assert.match(styleCss, /#toastBox,\s*#toasts\s*\{[^}]*max-width:\s*calc\(100vw - 32px\)/, 'toasts must fit 320px');
   assert.match(academyCss, /\.dash-person-stats\s*\{[^}]*flex-wrap:\s*wrap/, '.dash-person-stats must wrap');
-  assert.match(panelJs, /minmax\(min\(250px,\s*100%\),1fr\)/, 'member support grid must clamp at 320px');
+  assert.match(panelJs, /minmax\(min\((?:220|250)px,\s*100%\),1fr\)/, 'member support grid must clamp at 320px');
   assert.doesNotMatch(dashJs, /window\.open\([^)]*\/api\/export\//, 'dashboard CSV exports must not use popup window.open');
   assert.doesNotMatch(careJs, /window\.open\([^)]*\/api\/export\//, 'care CSV exports must not use popup window.open');
   assert.ok(academyJs.includes('AndroidDojoBridge.saveDataUrlFile'), 'academy.js CSV export must bridge Android WebView');

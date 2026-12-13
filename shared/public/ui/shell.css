@@ -34,8 +34,11 @@
   margin-bottom: 8px;
 }
 .brand { display: flex; align-items: center; gap: 10px; }
-.brand .mark { display: inline-flex; }
+.brand .mark { display: inline-flex; align-items: center; justify-content: center; }
 .brand .mark svg { width: 32px; height: 32px; }
+.brand .mark img.club-logo-img { width: 38px; height: 38px; border-radius: 50%; object-fit: contain; background: rgba(255,255,255,0.92); padding: 2px; border: 1px solid rgba(212,168,83,0.45); box-shadow: 0 3px 10px rgba(76,29,149,0.12); display: block; }
+.dojo-ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
+.nav-item .ic svg.dojo-ico { width: 17px; height: 17px; }
 .brand .name { font-size: 15px; font-weight: 700; color: var(--text, #1a1a2e); }
 .brand .sub { font-size: 11px; color: var(--muted, #777); }
 
@@ -1175,3 +1178,49 @@ button[type="submit"]:disabled, .btn:disabled { cursor: wait; opacity: 0.72; }
 @media (max-width: 480px) {
   .cardswap-wrap .csw-stage { left: 10px; transform: scale(.82); transform-origin: bottom left; }
 }
+
+/* ── Shared Jalali Date Picker & Dual Charts (Line + Column) ── */
+.jalali-picker {
+  display: grid;
+  grid-template-columns: 1fr 1.35fr 1.05fr;
+  gap: 6px;
+  width: 100%;
+}
+.jalali-picker select {
+  min-width: 0;
+  width: 100%;
+  padding: 9px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--line, rgba(124,58,237,0.18));
+  background: rgba(255,255,255,0.82);
+  color: var(--text, #1a1a2e);
+  font-family: inherit;
+  font-size: 13px;
+}
+.dual-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 12px;
+}
+.dual-chart-box {
+  padding: 14px;
+  border-radius: 16px;
+  border: 1px solid var(--line, rgba(124,58,237,0.18));
+  background: rgba(255,255,255,0.72);
+}
+.dual-chart-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--gold, #d4a853);
+  margin-bottom: 8px;
+}
+.dual-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+@media (max-width: 780px) {
+  .dual-charts-grid { grid-template-columns: minmax(0, 1fr); }
+}
+

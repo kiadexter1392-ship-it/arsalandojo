@@ -316,6 +316,53 @@ try {
   const recCols = new Set(all("PRAGMA table_info('tuition_receipts')").map(c => c.name));
   if (!recCols.has('receipt_key')) db.exec('ALTER TABLE tuition_receipts ADD COLUMN receipt_key TEXT DEFAULT NULL');
 
+  const attCols = new Set(all("PRAGMA table_info('member_attendance')").map(c => c.name));
+  if (!attCols.has('class_id')) db.exec('ALTER TABLE member_attendance ADD COLUMN class_id INTEGER DEFAULT NULL');
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS attendance_submissions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      coach_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      class_id INTEGER,
+      discipline TEXT,
+      session_date TEXT NOT NULL,
+      total_count INTEGER NOT NULL DEFAULT 0,
+      present_count INTEGER NOT NULL DEFAULT 0,
+      absent_count INTEGER NOT NULL DEFAULT 0,
+      excused_count INTEGER NOT NULL DEFAULT 0,
+      note TEXT,
+      entries_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_att_sub_date ON attendance_submissions(session_date DESC, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS coach_exam_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      coach_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      discipline TEXT,
+      title TEXT NOT NULL,
+      max_score REAL NOT NULL DEFAULT 100,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_coach_exam_items ON coach_exam_items(coach_id, active, sort_order);
+
+    CREATE TABLE IF NOT EXISTS coach_exam_scores (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      item_id INTEGER NOT NULL REFERENCES coach_exam_items(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      year INTEGER NOT NULL,
+      month INTEGER NOT NULL CHECK (month BETWEEN 1 AND 12),
+      score REAL,
+      note TEXT,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(item_id, user_id, year, month)
+    );
+    CREATE INDEX IF NOT EXISTS idx_coach_exam_scores_user ON coach_exam_scores(user_id, year, month);
+  `);
+
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users(lower(email)) WHERE email IS NOT NULL AND email != ''");
   db.exec('COMMIT');
 } catch (err) {
@@ -720,6 +767,64 @@ function deleteUser(id) {
   }
 }
 
+function deleteMemberCascade(id, actorId = null) {
+  const uid = Number(id);
+  const prev = get('SELECT avatar_key, insurance_key FROM users WHERE id = ?', uid);
+  const recs = all('SELECT receipt_key FROM tuition_receipts WHERE user_id = ? AND receipt_key IS NOT NULL', uid);
+
+  execWithRetry('BEGIN IMMEDIATE');
+  try {
+    const classRows = all("SELECT id, data FROM academy_records WHERE kind = 'classes'");
+    for (const cr of classRows) {
+      try {
+        const parsed = JSON.parse(cr.data);
+        if (Array.isArray(parsed.member_ids) && parsed.member_ids.includes(uid)) {
+          parsed.member_ids = parsed.member_ids.filter((mid) => Number(mid) !== uid);
+          run('UPDATE academy_records SET data = ?, updated_at = ? WHERE id = ?', JSON.stringify(parsed), now(), cr.id);
+        }
+      } catch { /* ignore malformed class json */ }
+    }
+
+    run('DELETE FROM academy_record_people WHERE user_id = ?', uid);
+    run('UPDATE academy_audit SET actor_id = NULL WHERE actor_id = ?', uid);
+    run('UPDATE coach_exam_scores SET updated_by = NULL WHERE updated_by = ?', uid);
+    run('DELETE FROM coach_exam_scores WHERE user_id = ?', uid);
+
+    const ownedRecIds = all('SELECT id FROM academy_records WHERE user_id = ?', uid).map((r) => r.id);
+    for (const rid of ownedRecIds) {
+      run('DELETE FROM academy_record_people WHERE record_id = ?', rid);
+      run('DELETE FROM academy_links WHERE record_id = ? OR target_id = ?', rid, rid);
+      run('DELETE FROM academy_records WHERE id = ?', rid);
+    }
+
+    const fallbackAuthor = (actorId && Number(actorId) !== uid)
+      ? Number(actorId)
+      : (get('SELECT user_id FROM academy_admins WHERE user_id != ? LIMIT 1', uid)?.user_id || null);
+    if (fallbackAuthor) {
+      run('UPDATE academy_records SET author_id = ? WHERE author_id = ?', fallbackAuthor, uid);
+    } else {
+      const authoredIds = all('SELECT id FROM academy_records WHERE author_id = ?', uid).map((r) => r.id);
+      for (const rid of authoredIds) {
+        run('DELETE FROM academy_record_people WHERE record_id = ?', rid);
+        run('DELETE FROM academy_links WHERE record_id = ? OR target_id = ?', rid, rid);
+        run('DELETE FROM academy_records WHERE id = ?', rid);
+      }
+    }
+
+    run('DELETE FROM users WHERE id = ?', uid);
+    db.exec('COMMIT');
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw err;
+  }
+
+  if (prev && prev.avatar_key) storage.deleteObject(prev.avatar_key);
+  if (prev && prev.insurance_key) storage.deleteObject(prev.insurance_key);
+  for (const r of recs) {
+    if (r.receipt_key) storage.deleteObject(r.receipt_key);
+  }
+}
+
 function listMembers(query = {}) {
   const where = ["role = 'member'", 'verified = 1'];
   const params = [];
@@ -909,7 +1014,7 @@ function markNotificationRead(id, userId) {
 
 /* ----------------------------- حضور و غیاب و شهریه ----------------------------- */
 
-function recordAttendance({ user_id, session_date, status, note }, recorded_by) {
+function recordAttendance({ user_id, session_date, status, note, class_id = null }, recorded_by) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(session_date || ''))) {
     throw Object.assign(new Error('تاریخ جلسه نامعتبر است'), { status: 400 });
   }
@@ -918,15 +1023,16 @@ function recordAttendance({ user_id, session_date, status, note }, recorded_by) 
   }
   const ts = now();
   const cleanNote = note ? String(note).trim().slice(0, 300) : null;
+  const cid = class_id ? Number(class_id) : null;
   const existing = get('SELECT id FROM member_attendance WHERE user_id = ? AND session_date = ?', Number(user_id), session_date);
   if (existing) {
-    run('UPDATE member_attendance SET status = ?, note = ?, recorded_by = ?, updated_at = ? WHERE id = ?',
-      status, cleanNote, recorded_by || null, ts, existing.id);
+    run('UPDATE member_attendance SET status = ?, note = ?, class_id = ?, recorded_by = ?, updated_at = ? WHERE id = ?',
+      status, cleanNote, cid, recorded_by || null, ts, existing.id);
     return get('SELECT * FROM member_attendance WHERE id = ?', existing.id);
   }
   const info = run(
-    'INSERT INTO member_attendance (user_id, session_date, status, note, recorded_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?)',
-    Number(user_id), session_date, status, cleanNote, recorded_by || null, ts, ts
+    'INSERT INTO member_attendance (user_id, session_date, status, note, class_id, recorded_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)',
+    Number(user_id), session_date, status, cleanNote, cid, recorded_by || null, ts, ts
   );
   return get('SELECT * FROM member_attendance WHERE id = ?', Number(info.lastInsertRowid));
 }
@@ -939,6 +1045,50 @@ function listAttendanceByDate(session_date) {
      WHERE a.session_date = ? AND u.verified = 1 AND u.role = 'member'`,
     session_date
   );
+}
+
+function createAttendanceSubmission({ coach_id, class_id = null, discipline = null, session_date, entries = [], note = null }) {
+  const present_count = entries.filter((e) => e.status === 'present').length;
+  const absent_count = entries.filter((e) => e.status === 'absent').length;
+  const excused_count = entries.filter((e) => e.status === 'excused').length;
+  const ts = now();
+  const info = run(
+    `INSERT INTO attendance_submissions (coach_id, class_id, discipline, session_date, total_count, present_count, absent_count, excused_count, note, entries_json, created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    Number(coach_id),
+    class_id ? Number(class_id) : null,
+    discipline || null,
+    session_date,
+    entries.length,
+    present_count,
+    absent_count,
+    excused_count,
+    note ? String(note).trim().slice(0, 500) : null,
+    JSON.stringify(entries),
+    ts
+  );
+  return get('SELECT * FROM attendance_submissions WHERE id = ?', Number(info.lastInsertRowid));
+}
+
+function listAttendanceSubmissions({ coach_id, discipline, limit = 100 } = {}) {
+  const where = ['1=1'];
+  const params = [];
+  if (coach_id) { where.push('s.coach_id = ?'); params.push(Number(coach_id)); }
+  if (discipline) { where.push('s.discipline = ?'); params.push(String(discipline)); }
+  params.push(Number(limit));
+  return all(
+    `SELECT s.*, c.full_name AS coach_name, c.discipline AS coach_discipline
+     FROM attendance_submissions s
+     LEFT JOIN users c ON c.id = s.coach_id
+     WHERE ${where.join(' AND ')}
+     ORDER BY s.created_at DESC
+     LIMIT ?`,
+    ...params
+  ).map((r) => {
+    let entries = [];
+    try { entries = JSON.parse(r.entries_json || '[]'); } catch { entries = []; }
+    return { ...r, entries };
+  });
 }
 
 function consecutiveAbsences(userId) {
@@ -1269,6 +1419,113 @@ function clubMatrix(year) {
   });
 }
 
+/* --------------------- آیتم‌های اختصاصی آزمون مربی --------------------- */
+
+const DEFAULT_COACH_EXAM_ITEMS = ['استقامت', 'قدرت', 'تکنیک', 'انضباط', 'انعطاف'];
+
+function ensureCoachDefaultExamItems(coachId, discipline = null) {
+  const cid = Number(coachId);
+  const total = get('SELECT COUNT(*) AS c FROM coach_exam_items WHERE coach_id = ?', cid).c;
+  if (total === 0) {
+    const ts = now();
+    DEFAULT_COACH_EXAM_ITEMS.forEach((title, idx) => {
+      run(
+        'INSERT INTO coach_exam_items (coach_id, discipline, title, max_score, sort_order, active, created_at) VALUES (?,?,?,?,?,1,?)',
+        cid, discipline || null, title, 100, idx + 1, ts
+      );
+    });
+  }
+  return all('SELECT * FROM coach_exam_items WHERE coach_id = ? AND active = 1 ORDER BY sort_order ASC, id ASC', cid);
+}
+
+function listCoachExamItems(coachId, discipline = null) {
+  return ensureCoachDefaultExamItems(coachId, discipline);
+}
+
+function saveCoachExamItem(coachId, { id = null, title, max_score = 100, sort_order = 0, discipline = null }) {
+  const cid = Number(coachId);
+  const cleanTitle = String(title || '').trim().slice(0, 80);
+  if (!cleanTitle) throw Object.assign(new Error('عنوان آیتم آزمون الزامی است'), { status: 400 });
+  const maxVal = Number(max_score);
+  if (!Number.isFinite(maxVal) || maxVal < 1 || maxVal > 1000) {
+    throw Object.assign(new Error('سقف نمره باید بین ۱ تا ۱۰۰۰ باشد'), { status: 400 });
+  }
+  const orderVal = Number.isInteger(Number(sort_order)) ? Number(sort_order) : 0;
+  if (id) {
+    const existing = get('SELECT * FROM coach_exam_items WHERE id = ? AND coach_id = ? AND active = 1', Number(id), cid);
+    if (!existing) return null;
+    run(
+      'UPDATE coach_exam_items SET title = ?, max_score = ?, sort_order = ?, discipline = COALESCE(?, discipline) WHERE id = ?',
+      cleanTitle, maxVal, orderVal || existing.sort_order, discipline || null, existing.id
+    );
+    return get('SELECT * FROM coach_exam_items WHERE id = ?', existing.id);
+  }
+  ensureCoachDefaultExamItems(cid, discipline);
+  const maxOrder = get('SELECT COALESCE(MAX(sort_order), 0) AS m FROM coach_exam_items WHERE coach_id = ?', cid).m;
+  const info = run(
+    'INSERT INTO coach_exam_items (coach_id, discipline, title, max_score, sort_order, active, created_at) VALUES (?,?,?,?,?,1,?)',
+    cid, discipline || null, cleanTitle, maxVal, orderVal || (maxOrder + 1), now()
+  );
+  return get('SELECT * FROM coach_exam_items WHERE id = ?', Number(info.lastInsertRowid));
+}
+
+function deleteCoachExamItem(id, coachId) {
+  const existing = get('SELECT * FROM coach_exam_items WHERE id = ? AND coach_id = ? AND active = 1', Number(id), Number(coachId));
+  if (!existing) return false;
+  run('UPDATE coach_exam_items SET active = 0 WHERE id = ?', existing.id);
+  return true;
+}
+
+function listCoachExamScores({ user_id, coach_id = null, year = null, month = null }) {
+  const where = ['i.active = 1', 's.user_id = ?'];
+  const params = [Number(user_id)];
+  if (coach_id) { where.push('i.coach_id = ?'); params.push(Number(coach_id)); }
+  if (year) { where.push('s.year = ?'); params.push(Number(year)); }
+  if (month) { where.push('s.month = ?'); params.push(Number(month)); }
+  return all(
+    `SELECT s.*, i.title AS item_title, i.max_score, i.coach_id, i.discipline
+     FROM coach_exam_scores s
+     JOIN coach_exam_items i ON i.id = s.item_id
+     WHERE ${where.join(' AND ')}
+     ORDER BY s.year DESC, s.month DESC, i.sort_order ASC, i.id ASC`,
+    ...params
+  );
+}
+
+function saveCoachExamScore({ item_id, user_id, year, month, score, note = null }, updated_by) {
+  const y = Number(year), m = Number(month);
+  if (!Number.isInteger(y) || y < 1300 || y > 1600 || !Number.isInteger(m) || m < 1 || m > 12) {
+    throw Object.assign(new Error('سال و ماه معتبر نیست'), { status: 400 });
+  }
+  const item = get('SELECT * FROM coach_exam_items WHERE id = ? AND active = 1', Number(item_id));
+  if (!item) throw Object.assign(new Error('آیتم آزمون پیدا نشد'), { status: 404 });
+  let numScore = null;
+  if (score !== null && score !== undefined && score !== '') {
+    numScore = Number(score);
+    if (!Number.isFinite(numScore) || numScore < 0 || numScore > item.max_score) {
+      throw Object.assign(new Error(`نمره باید بین ۰ تا ${item.max_score} باشد`), { status: 400 });
+    }
+  }
+  const cleanNote = note ? String(note).trim().slice(0, 300) : null;
+  const ts = now();
+  const existing = get(
+    'SELECT id FROM coach_exam_scores WHERE item_id = ? AND user_id = ? AND year = ? AND month = ?',
+    item.id, Number(user_id), y, m
+  );
+  if (existing) {
+    run(
+      'UPDATE coach_exam_scores SET score = ?, note = ?, updated_by = ?, updated_at = ? WHERE id = ?',
+      numScore, cleanNote, updated_by || null, ts, existing.id
+    );
+    return get('SELECT * FROM coach_exam_scores WHERE id = ?', existing.id);
+  }
+  const info = run(
+    'INSERT INTO coach_exam_scores (item_id, user_id, year, month, score, note, updated_by, updated_at) VALUES (?,?,?,?,?,?,?,?)',
+    item.id, Number(user_id), y, m, numScore, cleanNote, updated_by || null, ts
+  );
+  return get('SELECT * FROM coach_exam_scores WHERE id = ?', Number(info.lastInsertRowid));
+}
+
 /* -------------------------------- فعالیت‌ها ------------------------------- */
 
 function logActivity(actor_id, actor_name, action, detail) {
@@ -1367,7 +1624,7 @@ module.exports = {
   db, DB_PATH, DATA_DIR, storage, sleepSync, execWithRetry, closeDb,
   all, get, run, now,
   hashPassword, verifyPassword,
-  findByUsername, findByEmail, normalizeEmail, findById, publicUser, createUser, updateUser, deleteUser, listMembers,
+  findByUsername, findByEmail, normalizeEmail, findById, publicUser, createUser, updateUser, deleteUser, deleteMemberCascade, listMembers,
   getUserInsurance, setUserInsurance,
   getUserPhoto, setUserPhoto,
   ONLINE_WINDOW_MS, isUserOnline, touchUserPresence, clearUserPresence,
@@ -1375,10 +1632,12 @@ module.exports = {
   createAnnouncement, getAnnouncement, listAnnouncements, announcementsFor,
   markAnnouncementRead, updateAnnouncement, deleteAnnouncement,
   pushNotification, notificationsFor, unreadCount, markNotificationsRead, markNotificationRead,
-  recordAttendance, listAttendanceByDate, consecutiveAbsences,
+  recordAttendance, listAttendanceByDate, consecutiveAbsences, createAttendanceSubmission, listAttendanceSubmissions,
   createTuitionReceipt, getTuitionReceiptImage, listTuitionReceipts, reviewTuitionReceipt, memberCareStatus,
   createPlan, getPlan, listPlans, updatePlan, deletePlan, plansForUser, setAssignmentStatus,
   METRIC_KEYS, computeOverall, progressRow, progressYear, saveProgress, deleteProgress,
+  DEFAULT_COACH_EXAM_ITEMS, ensureCoachDefaultExamItems, listCoachExamItems, saveCoachExamItem, deleteCoachExamItem,
+  listCoachExamScores, saveCoachExamScore,
   saveSelfReport, clubMatrix, logActivity, recentActivity, stats,
   createApiKey, apiKeyUser, listApiKeys, deleteApiKey, revokeApiKey
 };

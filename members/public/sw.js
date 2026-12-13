@@ -4,7 +4,7 @@
 'use strict';
 
 const SCOPE_URL = new URL(self.registration.scope);
-const CACHE_VERSION = 'v14';
+const CACHE_VERSION = 'v15';
 const CACHE_NAME = 'arslan-dojo-member-' + CACHE_VERSION + '-' + SCOPE_URL.pathname;
 
 const toScopedUrl = (rel) => new URL(rel, SCOPE_URL).href;
@@ -24,6 +24,7 @@ const CORE_ASSETS = [
   'ui/sport-catalog.js',
   'ui/fonts/vazirmatn.css',
   'ui/fonts/vazirmatn-arabic-wght-normal.woff2',
+  'ui/icons/club-logo.png',
   'ui/icons/icon-192.png',
   'ui/icons/icon-512.png',
   'panel-overview.css',
@@ -43,7 +44,7 @@ const CORE_ASSETS = [
   'images/card-gym.jpg'
 ].map(toScopedUrl);
 
-const PUBLIC_API_PATHS = new Set(['api/config', 'api/payment', 'api/faq']);
+const PUBLIC_API_PATHS = new Set(['api/config', 'api/payment', 'api/faq', 'api/honours-showcase']);
 const AUTH_BYPASS_PATHS = new Set(['login', 'logout', 'impersonate']);
 
 async function precacheAssets() {

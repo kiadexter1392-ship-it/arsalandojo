@@ -91,7 +91,10 @@ function rawHttpGet(urlStr, headers = {}) {
     COACH_PORT: String(await freePort()),
     MEMBER_PORT: String(await freePort()),
     STORAGE_PORT: String(storagePort),
-    STORAGE_PUBLIC_URL: `http://127.0.0.1:${storagePort}`
+    STORAGE_PUBLIC_URL: `http://127.0.0.1:${storagePort}`,
+    ADMIN_USERNAME: 'sec_admin',
+    ADMIN_PASSWORD: 'SecAdminPass#2026',
+    ADMIN_NAME: 'مدیر امنیت'
   };
 
   let child = await spawnDojo(env);
@@ -153,6 +156,10 @@ function rawHttpGet(urlStr, headers = {}) {
     const coachLogin = await api('/coach/api/login', { username: 'arsalan', password: 'arsalan123' });
     assert.equal(coachLogin.status, 200);
     const coachCookie = coachLogin.cookie;
+
+    const adminLogin = await api('/admin/api/login', { username: 'sec_admin', password: 'SecAdminPass#2026' }, null, 'POST', { 'X-Academy-Request': '1' });
+    assert.equal(adminLogin.status, 200);
+    const adminCookie = adminLogin.cookie;
 
     // 2. Magic-byte & structure rejection for spoofed MIME/data URLs & active PDFs
     assert.equal((await api('/api/me/photo', { photo_data: FAKE_PNG }, kiaCookie)).status, 400);
@@ -271,14 +278,16 @@ function rawHttpGet(urlStr, headers = {}) {
     const idorImgRes = await fetch(base + `/api/tuition/receipts/${recId}/image`, { headers: { cookie: secondCookie } });
     assert.equal(idorImgRes.status, 404);
 
-    // Coach binary endpoint works
-    const coachRecList = await api('/coach/api/tuition/receipts', null, coachCookie);
-    assert.equal(coachRecList.status, 200);
-    const coachListed = coachRecList.body.receipts.find((r) => r.id === recId);
-    assert.equal(coachListed.has_receipt_image, true);
-    assert.equal(coachListed.receipt_image, undefined);
-    const coachImgRes = await fetch(base + `/coach/api/tuition/receipts/${recId}/image`, { headers: { cookie: coachCookie } });
-    assert.equal(coachImgRes.status, 200);
+    // Coach is strictly blocked from tuition endpoints (management-only); Admin binary endpoint works
+    assert.equal((await api('/coach/api/tuition/receipts', null, coachCookie)).status, 403);
+    assert.equal((await fetch(base + `/coach/api/tuition/receipts/${recId}/image`, { headers: { cookie: coachCookie } })).status, 403);
+    const adminRecList = await api('/admin/api/tuition/receipts', null, adminCookie);
+    assert.equal(adminRecList.status, 200);
+    const adminListed = adminRecList.body.receipts.find((r) => r.id === recId);
+    assert.equal(adminListed.has_receipt_image, true);
+    assert.equal(adminListed.receipt_image, undefined);
+    const adminImgRes = await fetch(base + `/admin/api/tuition/receipts/${recId}/image`, { headers: { cookie: adminCookie } });
+    assert.equal(adminImgRes.status, 200);
 
     // Verify SQLite cleared inline blobs & uses keys
     const sqlDb = new DatabaseSync(dbPath, { readOnly: true });

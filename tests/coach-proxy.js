@@ -120,7 +120,7 @@ async function waitFor(fn) {
       assert.deepEqual(pageErrors, []);
       const cfg = await (await fetch(origin + '/api/config')).json();
       assert.equal(cfg.membersSiteUrl, null);
-      if (origin !== direct) assert.equal(cfg.peerSiteUrl, '/');
+      assert.equal(cfg.peerSiteUrl, null);
       // Every local script and stylesheet resolves with and without the proxy prefix.
       for (const el of doc.querySelectorAll('script[src], link[rel="stylesheet"]')) {
         const asset = el.src || el.href;

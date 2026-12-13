@@ -15,7 +15,7 @@
     feedback: { label: 'بازخورد مربی', cls: 'green' },
     progress: { label: 'ثبت پیشرفت', cls: 'gold' },
     welcome: { label: 'خوش‌آمدگویی', cls: 'green' },
-    message: { label: 'پیام مربی', cls: 'dark' }
+    message: { label: 'پیام باشگاه', cls: 'dark' }
   };
 
   const CHART_METRICS = [
@@ -30,14 +30,14 @@
   ];
 
   const RECEIPT_STATUS = {
-    pending: { label: 'در انتظار تایید مربی', cls: 'gold' },
-    approved: { label: 'تایید شده ✓', cls: 'green' },
+    pending: { label: 'در انتظار تایید مدیریت', cls: 'gold' },
+    approved: { label: 'تایید شده توسط مدیریت ✓', cls: 'green' },
     rejected: { label: 'نیاز به بررسی مجدد', cls: 'red' }
   };
 
   const TUITION_STATUS = {
     paid: { label: 'شهریه این ماه تایید شد ✓', cls: 'green' },
-    pending: { label: 'فیش در انتظار بررسی مربی', cls: 'gold' },
+    pending: { label: 'فیش در انتظار بررسی مدیریت', cls: 'gold' },
     due_soon: { label: 'در انتظار پرداخت شهریه', cls: 'gold' },
     overdue: { label: 'فیش این ماه ثبت نشده', cls: 'red' },
     unpaid: { label: 'هنوز فیشی برای این ماه ثبت نشده', cls: 'dark' }
@@ -330,7 +330,7 @@
           <div class="card member-progress-dashboard">
             <div class="card-head wrap">
               <div>
-                <div class="card-title">نمودار تحلیلی پیشرفت (${esc(metric.label)})</div>
+                <div class="card-title">نتایج آزمون‌های ماهانه ولی سالانه و ماه به ماه (${esc(metric.label)})</div>
                 <div class="row wrap" style="gap:8px;margin-top:6px">${deltaHTML}</div>
               </div>
               <div class="row wrap" style="gap:8px">
@@ -356,7 +356,9 @@
                       <small>${esc(months[item.month - 1])}</small>
                     </div>`;
                 }).join('')}
-              </div>` : `<div class="empty"><span class="big">📊</span>در این بازه داده‌ای برای «${esc(metric.label)}» ثبت نشده است</div>`}
+              </div>
+              ${UI.renderDualCharts(filtered.map((item) => ({ label: months[item.month - 1], value: item.val })), { maxValue: metric.max || maxVal })}
+            ` : `<div class="empty"><span class="big">${UI.svg('chart', 36)}</span>در این بازه داده‌ای برای «${esc(metric.label)}» ثبت نشده است</div>`}
           </div>
 
           <div class="card">
@@ -429,11 +431,11 @@
       <div class="stack">
         <div class="card">
           <div class="card-head wrap">
-            <div class="card-title"><span class="dot" style="background:var(--green)"></span> ارسال و ثبت فیش شهریه</div>
+            <div class="card-title"><span class="dot" style="background:var(--green)"></span> ارسال فیش واریزی</div>
             <span class="badge ${statusInfo.cls}">${esc(statusInfo.label)}</span>
           </div>
           <p class="tiny muted" style="margin-bottom:12px">
-            پس از کارت‌به‌کارت، اطلاعات رسید را همین‌جا ثبت کنید تا برای مربی ارسال شود و در سوابق شما بماند.
+            پس از کارت‌به‌کارت، اطلاعات فیش واریزی را همین‌جا ثبت کنید تا برای مدیریت باشگاه ارسال شود (شماره پیگیری به‌صورت خودکار صادر می‌گردد).
           </p>
 
           <div class="row wrap" style="gap:6px;margin-bottom:14px">
@@ -459,8 +461,8 @@
               </div>
             </div>
             <div class="grid-2">
-              <div class="field"><label>شماره پیگیری / ارجاع *</label>
-                <input name="tracking_code" class="en" dir="ltr" minlength="3" maxlength="64" placeholder="مثلاً 98451230" required>
+              <div class="field"><label>شماره پیگیری (در صورت خالی بودن خودکار صادر می‌شود)</label>
+                <input name="tracking_code" class="en" dir="ltr" maxlength="64" placeholder="خالی بگذارید تا خودکار صادر شود">
               </div>
               <div class="field"><label>۴ رقم آخر کارت مبدأ (اختیاری)</label>
                 <input name="card_last4" class="en" dir="ltr" maxlength="4" pattern="\\d{4}" placeholder="مثلاً 6279">
@@ -473,13 +475,13 @@
             <div class="field"><label>توضیحات (اختیاری)</label>
               <textarea name="note" rows="2" maxlength="500" placeholder="مثلاً: واریز شهریه فروردین از کارت ملت"></textarea>
             </div>
-            <div><button type="submit" class="btn primary">ارسال فیش برای تایید مربی</button></div>
+            <div><button type="submit" class="btn primary">ارسال فیش واریزی</button></div>
           </form>
         </div>
 
         <div class="card">
           <div class="card-head">
-            <div class="card-title"><span class="dot"></span> فیش‌های ارسالی من <span class="badge dark">${fa((receipts || []).length)}</span></div>
+            <div class="card-title"><span class="dot"></span> فیش‌های واریزی ارسالی من <span class="badge dark">${fa((receipts || []).length)}</span></div>
           </div>
           ${(receipts && receipts.length) ? `
             <div class="stack" style="gap:10px">
@@ -500,13 +502,13 @@
                           · ثبت: ${J.timeAgo(r.created_at)}
                         </div>
                         ${r.note ? `<div class="tiny" style="margin-top:4px">یادداشت شما: ${esc(r.note)}</div>` : ''}
-                        ${r.coach_note ? `<div class="hint" style="margin-top:8px">پاسخ مربی: ${esc(r.coach_note)}</div>` : ''}
+                        ${r.coach_note ? `<div class="hint" style="margin-top:8px">پاسخ مدیریت: ${esc(r.coach_note)}</div>` : ''}
                       </div>
                       ${(r.has_receipt_image || r.receipt_image) ? `<button type="button" class="btn sm ghost" data-view-receipt-img="${r.id}">مشاهده تصویر فیش</button>` : ''}
                     </div>
                   </div>`;
               }).join('')}
-            </div>` : '<div class="empty"><span class="big">🧾</span>هنوز فیشی از این پنل ارسال نکرده‌اید</div>'}
+            </div>` : `<div class="empty"><span class="big">${UI.svg('card', 36)}</span>هنوز فیش واریزی از این پنل ارسال نکرده‌اید</div>`}
         </div>
       </div>`;
 
@@ -556,8 +558,9 @@
         const body = {};
         new FormData(form).forEach((v, k) => { body[k] = v; });
         if (compressedImage) body.receipt_image = compressedImage;
-        await api('/api/tuition/receipts', { method: 'POST', body });
-        toast('فیش شهریه با موفقیت ثبت و برای مربی ارسال شد ✓', 'ok');
+        const res = await api('/api/tuition/receipts', { method: 'POST', body });
+        const tc = res && res.receipt && res.receipt.tracking_code ? ` (شماره پیگیری: ${res.receipt.tracking_code})` : '';
+        toast(`فیش واریزی برای مدیریت ارسال شد ✓${tc}`, 'ok');
         if (onSubmitted) await onSubmitted();
       } catch (err) {
         toast(err.message, 'warn', 5000);

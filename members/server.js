@@ -6,13 +6,14 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 const { readPorts } = require('../shared/ports');
 const { createServer, rateLimit, sanitize, getClientIp, parseId } = require('../shared/server');
 const db = require('../shared/db');
 const storage = require('../shared/storage');
 const authSession = require('../shared/auth-session');
 const { seedIfEmpty } = require('../shared/seed');
-const { JALALI_MONTHS, todayJalali, formatJalali, faNum, enNum } = require('../shared/jalali');
+const { JALALI_MONTHS, todayJalali, formatJalali, faNum, enNum, pad2 } = require('../shared/jalali');
 
 const { member: PORT, coach: COACH_PORT } = readPorts();
 const SITE = 'member';
@@ -158,7 +159,9 @@ app.get('/api/config', (ctx) => {
     belts: ['سفید', 'زرد', 'نارنجی', 'سبز', 'آبی', 'قهوه‌ای', 'مشکی دان ۱', 'مشکی دان ۲'],
     disciplines: ['کاراته', 'کراسفیت', 'بوکس', 'ژیمناستیک', 'موی تای'],
     supportPhone: '+989016399804',
-    baleLink: 'https://ble.ir/+989016399804',
+    baleLink: 'https://ble.ir/ArsalanDojosportsacademy',
+    baleChannelId: '@ArsalanDojosportsacademy',
+    address: 'تهران، باغستان، خادم‌آباد، میدان خاتم‌النبیین، جنب فروشگاه ۷',
     googleClientId: PUBLIC_GOOGLE_CLIENT_ID,
     geminiConfigured: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
     geminiStatus: String(process.env.GEMINI_API_KEY || '').trim() ? 'پیکربندی شده' : 'تنظیم نشده'
@@ -184,8 +187,32 @@ app.get('/api/payment', (ctx) => {
       { discipline: 'موی تای بانوان', price: 'یک میلیون و پانصد هزار تومان', priceNum: 1500 }
     ],
     supportPhone: '+989016399804',
-    baleLink: 'https://ble.ir/+989016399804'
+    baleLink: 'https://ble.ir/ArsalanDojosportsacademy',
+    baleChannelId: '@ArsalanDojosportsacademy',
+    address: 'تهران، باغستان، خادم‌آباد، میدان خاتم‌النبیین، جنب فروشگاه ۷'
   });
+});
+
+/* --------------------------- ویترین افتخارات مربیان --------------------------- */
+
+app.get('/api/honours-showcase', (ctx) => {
+  const rows = db.all("SELECT id, data, created_at FROM academy_records WHERE kind = 'coaches' ORDER BY id DESC LIMIT 30");
+  const items = rows.map((r) => {
+    let data = {};
+    try { data = JSON.parse(r.data || '{}'); } catch { data = {}; }
+    const coach = data.coach_id ? db.findById(data.coach_id) : null;
+    return {
+      id: r.id,
+      title: data.title || 'افتخار مربی',
+      discipline: data.discipline || (coach && (coach.discipline || coach.style)) || 'عمومی',
+      bio: data.bio || '',
+      honours: data.honours || '',
+      video_url: data.video_url || '',
+      coach_name: coach ? coach.full_name : 'مربی آکادمی',
+      avatar_color: (coach && coach.avatar_color) || '#c9a462'
+    };
+  });
+  ctx.json({ ok: true, items });
 });
 
 /* --------------------------- سوالات متداول --------------------------- */
@@ -200,11 +227,11 @@ app.get('/api/faq', (ctx) => {
       },
       {
         q: 'چطور می‌توانم شهریه را پرداخت کنم؟',
-        a: 'مبلغ شهریه را به شماره کارت ۶۲۱۹-۸۶۱۹-۳۸۹۸-۶۲۷۹ به نام نوید احمدی (آقایان) یا ۶۲۱۹-۸۶۱۹-۰۳۴۱-۷۳۳۴ به نام خانم توکلی شانجانی (بانوان) واریز کنید و رسید آن را از پنل کاربری ثبت کرده یا در پیام‌رسان بله به +989016399804 بفرستید.'
+        a: 'مبلغ شهریه را به شماره کارت ۶۲۱۹-۸۶۱۹-۳۸۹۸-۶۲۷۹ به نام نوید احمدی (آقایان) یا ۶۲۱۹-۸۶۱۹-۰۳۴۱-۷۳۳۴ به نام خانم توکلی شانجانی (بانوان) واریز کنید و رسید آن را از بخش «ارسال فیش واریزی» در پنل کاربری ثبت نمایید؛ در صورت نیاز با مدیریت یا کانال بله @ArsalanDojosportsacademy در ارتباط باشید.'
       },
       {
         q: 'ساعت کلاس‌های باشگاه چگونه است؟',
-        a: 'روزها و ساعات فقط از برنامهٔ ثبت‌شده توسط مربی در بخش کلاس‌های آکادمی مشخص می‌شود. اگر برنامه‌ای ثبت نشده باشد، با باشگاه تماس بگیرید.'
+        a: 'روزها و ساعات فقط از برنامهٔ ثبت‌شده توسط مربی در بخش «زمان‌بندی کلاس‌ها» مشخص می‌شود. اگر برنامه‌ای ثبت نشده باشد، با باشگاه تماس بگیرید.'
       },
       {
         q: 'آیا امکان شرکت در جلسه آزمایشی وجود دارد؟',
@@ -212,15 +239,15 @@ app.get('/api/faq', (ctx) => {
       },
       {
         q: 'آیا امکان تغییر رشته وجود دارد؟',
-        a: 'بله، شما می‌توانید با هماهنگی مربی و اطلاع به بخش پشتیبانی، رشته ورزشی خود را تغییر دهید. برای این کار از طریق پیام‌رسان بله با ما در ارتباط باشید.'
+        a: 'بله، شما می‌توانید با هماهنگی مربی و اطلاع به مدیریت باشگاه، رشته ورزشی خود را تغییر دهید. برای اطلاع‌رسانی از طریق کانال بله @ArsalanDojosportsacademy نیز در دسترس هستیم.'
       },
       {
         q: 'چگونه جدول پیشرفت من پر می‌شود؟',
-        a: 'جدول پیشرفت ماهانه توسط مربی و بر اساس عملکرد شما در تمرینات پر می‌شود. شاخص‌هایی مانند استقامت، قدرت، تکنیک، انعطاف و انضباط هر ماه ارزیابی و نمره‌دهی می‌شوند. شما همچنین می‌توانید خودارزیابی ماهانه ثبت کنید.'
+        a: 'جدول پیشرفت ماهانه توسط مربی و بر اساس عملکرد شما در تمرینات پر می‌شود. شاخص‌هایی مانند استقامت، قدرت، تکنیک، انضباط و انعطاف به همراه آیتم‌های تخصصی مربی هر ماه ارزیابی و نمره‌دهی می‌شوند.'
       },
       {
         q: 'اگر تمرین را نتوانم به‌موقع انجام دهم چه کنم؟',
-        a: 'در صورت عدم امکان انجام تمرین در مهلت مقرر، می‌توانید از طریق یادداشت در پنل کاربری یا تماس با مربی از طریق بله، موضوع را اطلاع دهید. مربی می‌تواند مهلت را تمدید یا برنامه جایگزین ارائه دهد.'
+        a: 'در صورت عدم امکان انجام تمرین در مهلت مقرر، می‌توانید از طریق یادداشت در پنل کاربری یا هماهنگی با مربی موضوع را اطلاع دهید تا مهلت تمدید یا برنامه جایگزین ارائه شود.'
       }
     ]
   });
@@ -647,7 +674,15 @@ app.get('/api/progress', (ctx) => {
     'SELECT year, month, sessions, overall, endurance, strength, technique, flexibility, discipline, weight_kg FROM progress WHERE verified=1 AND user_id = ? ORDER BY year, month',
     u.id
   ).map((r) => ({ ...r, overall: db.computeOverall(r) }));
-  ctx.json({ ok: true, year, years, progress: prog.months, selfReports: reports, history });
+  const examItemScores = db.all(`
+    SELECT s.id, s.item_id, s.year, s.month, s.score, s.note, s.updated_at,
+           i.title AS item_title, i.max_score, i.discipline
+    FROM coach_exam_scores s
+    JOIN coach_exam_items i ON i.id = s.item_id
+    WHERE s.user_id = ? AND s.year = ? AND i.active = 1
+    ORDER BY s.month ASC, i.sort_order ASC, i.id ASC
+  `, u.id, year);
+  ctx.json({ ok: true, year, years, progress: prog.months, selfReports: reports, history, examItemScores });
 });
 
 app.post('/api/self-report', (ctx) => {
@@ -747,7 +782,13 @@ app.post('/api/tuition/receipts', (ctx) => {
   const month = b.month === undefined || b.month === '' ? j.jm : Number(enNum(b.month));
   const amountRaw = enNum(String(b.amount_toman || '').replace(/[,\s٬]/g, ''));
   const amount_toman = Number(amountRaw);
-  const tracking_code = sanitize(enNum(String(b.tracking_code || '').trim()), 64);
+  const rawTracking = sanitize(enNum(String(b.tracking_code || '').trim()), 64);
+  let tracking_code = rawTracking;
+  if (!tracking_code || tracking_code.toLowerCase() === 'auto') {
+    tracking_code = `AD-${j.jy}${pad2(j.jm)}-${crypto.randomInt(100000, 999999)}`;
+  } else if (tracking_code.length < 3) {
+    return bad(ctx, 'شماره پیگیری در صورت وارد کردن دستی باید حداقل ۳ کاراکتر باشد');
+  }
   const cardLast4Raw = b.card_last4 ? enNum(String(b.card_last4).trim()) : '';
 
   if (!Number.isInteger(year) || year < 1300 || year > 1600 || !Number.isInteger(month) || month < 1 || month > 12) {
@@ -755,9 +796,6 @@ app.post('/api/tuition/receipts', (ctx) => {
   }
   if (!Number.isInteger(amount_toman) || amount_toman < 1000 || amount_toman > 500000000) {
     return bad(ctx, 'مبلغ واریزی را به تومان و به شکل صحیح وارد کنید');
-  }
-  if (tracking_code.length < 3) {
-    return bad(ctx, 'شماره پیگیری یا مرجع واریز باید حداقل ۳ کاراکتر باشد');
   }
   if (cardLast4Raw && !/^\d{4}$/.test(cardLast4Raw)) {
     return bad(ctx, '۴ رقم آخر کارت مبدأ باید دقیقاً ۴ عدد باشد');
@@ -793,14 +831,14 @@ app.post('/api/tuition/receipts', (ctx) => {
   });
 
   const amountFa = faNum(amount_toman.toLocaleString('en-US'));
-  for (const coach of db.all("SELECT id FROM users WHERE role = 'coach' AND active = 1")) {
-    db.pushNotification(coach.id, {
+  for (const adminUser of db.all('SELECT u.id FROM academy_admins a JOIN users u ON u.id = a.user_id WHERE u.active = 1')) {
+    db.pushNotification(adminUser.id, {
       type: 'tuition',
-      title: `فیش شهریه جدید از ${u.full_name}`,
+      title: `فیش واریزی جدید از ${u.full_name}`,
       body: `${JALALI_MONTHS[month - 1]} ${faNum(year)} — ${amountFa} تومان (پیگیری: ${tracking_code})`
     });
   }
-  db.logActivity(u.id, u.full_name, 'فیش شهریه ثبت کرد', `${JALALI_MONTHS[month - 1]} ${year}`);
+  db.logActivity(u.id, u.full_name, 'فیش واریزی شهریه ثبت کرد', `${JALALI_MONTHS[month - 1]} ${year}`);
   ctx.json({ ok: true, receipt }, 201);
 });
 

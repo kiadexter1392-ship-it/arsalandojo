@@ -162,8 +162,8 @@ async function freePort() {
       await page.goto(baseUrl+'/academy#attendance');await page.locator('#academySession').waitFor({state:'visible'});await fontLoaded();await noOverflow();
       assert.equal(await page.locator('[data-kind=users]').count(),0);assert.equal(await page.locator('#sessionExit').isVisible(),false);
       assert.equal(await page.locator('#sessionRole').textContent(),role==='coach'?'پنل مربی':'پنل شاگرد');
-      for(const kind of ['attendance','meetings','discounts']){
-        assert.equal(await page.locator(`[data-kind=${kind}]`).count(),0,'no management operations in role services');
+      for(const kind of ['attendance','meetings','discounts', ...(role==='coach'?['coaches','sports','products']:[])]){
+        assert.equal(await page.locator(`[data-kind=${kind}]`).count(),0,'no management/restricted operations in role services');
         assert.equal((await context.request.get(baseUrl+'/api/academy/records/'+kind)).status(),403);
       }
       assert.equal(requests.filter(p=>/\/records\/(classes|challenges|exams|products)$/.test(p)).length,0,'opening services must not download unrelated reference lists');

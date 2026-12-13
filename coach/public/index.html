@@ -6,20 +6,19 @@
   <meta name="theme-color" content="#ffffff">
   <meta name="color-scheme" content="light">
   <title>ارسلان دوجو — پنل مربی</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'><circle cx='24' cy='24' r='20' fill='%23d4a853'/></svg>">
+  <link rel="icon" type="image/png" href="ui/icons/club-logo.png">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/Vazirmatn-font-face.css">
   <link rel="stylesheet" href="ui/style.css">
   <link rel="stylesheet" href="ui/shell.css">
-  <link rel="stylesheet" href="login.css">
+  <link rel="stylesheet" href="login.css?v=2">
 </head>
 <body class="coach-login">
 <a href="admin" class="btn ghost" style="margin:16px">ورود مدیریت آکادمی</a>
   <header class="coach-login-nav">
     <a class="nav-brand" href="./" aria-label="ارسلان دوجو، پنل مربی">
-      <svg viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="logoGold" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#d4a853"/><stop offset="100%" stop-color="#e8c878"/></linearGradient></defs><path d="M33.5 8.6A19 19 0 1 0 42.6 27.4" fill="none" stroke="url(#logoGold)" stroke-width="4.6" stroke-linecap="round"/><circle cx="24" cy="24" r="4.2" fill="url(#logoGold)"/></svg>
+      <img src="ui/icons/club-logo.png" alt="باشگاه ارسلان دوجو" class="club-nav-logo">
       <span><strong>ارسلان دوجو</strong><small>پنل مربی</small></span>
     </a>
-    <a class="btn ghost" id="membersLinkNav" href="/">سایت شاگردان ←</a>
   </header>
 
   <main class="coach-login-main">
@@ -34,14 +33,13 @@
         </div>
         <div class="card">
           <h2>دسترسی</h2>
-          <ul><li>ورود به پنل شاگرد</li><li>خروجی اکسل</li></ul>
+          <ul><li>مدیریت شاگردان رشته</li><li>خروجی اکسل</li></ul>
         </div>
       </div>
-      <a id="goMembersBtn" href="/" class="coach-members-link">سایت شاگردان ←</a>
     </section>
 
     <section class="auth-box coach-login-card" id="auth" aria-labelledby="loginTitle">
-      <span class="coach-login-mark" aria-hidden="true">◈</span>
+      <span class="coach-login-mark"><img src="ui/icons/club-logo.png" alt="باشگاه ارسلان دوجو"></span>
       <div class="coach-auth-tabs" role="tablist" aria-label="حالت ورود یا ثبت‌نام مربی">
         <button type="button" class="coach-auth-tab active" id="coachTabLogin" role="tab" aria-selected="true">ورود مربی</button>
         <button type="button" class="coach-auth-tab" id="coachTabRegister" role="tab" aria-selected="false">ثبت‌نام مربی (با کد مخصوص)</button>
@@ -58,7 +56,6 @@
           <input id="coachPassword" name="password" type="password" class="en" dir="ltr" autocomplete="current-password" required>
         </div>
         <button class="btn primary btn-full" type="submit">ورود</button>
-        <a href="/" id="goMembers" class="btn ghost btn-full">سایت شاگردان ←</a>
       </form>
       <form id="coachRegisterForm" class="hidden" autocomplete="on">
         <p class="coach-reg-hint">کد مخصوص مربی را از مدیر باشگاه دریافت کنید و حساب مربی خودتان را بسازید.</p>
@@ -108,7 +105,7 @@
     </section>
   </main>
 
-  <footer class="coach-login-footer">ارسلان دوجو — پنل مربی</footer>
+  <footer class="coach-login-footer">© ۱۴۰۵ ارسلان دوجو — پنل مربی</footer>
   <script src="ui/jalali.browser.js"></script>
   <script src="ui/ui.js"></script>
   <script>
@@ -211,12 +208,7 @@
         }
       });
 
-      UI.loadConfig().then(function (cfg) {
-        var members = cfg.membersSiteUrl || UI.peerUrl(cfg.memberPort);
-        ['membersLinkNav', 'goMembers', 'goMembersBtn'].forEach(function (id) {
-          document.getElementById(id).href = members;
-        });
-      }).catch(function () {});
+      UI.loadConfig().catch(function () {});
     }());
   </script>
 </body>

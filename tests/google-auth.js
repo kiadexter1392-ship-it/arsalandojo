@@ -159,7 +159,7 @@ async function port() {
       full_name: 'کاربر غیرفعال',
       username: 'inactiveuser',
       email: 'inactive@gmail.com',
-      discipline: 'بوکس',
+      discipline: 'کاراته',
       password: 'password123',
       password2: 'password123'
     });

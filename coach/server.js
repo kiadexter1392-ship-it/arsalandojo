@@ -12,7 +12,7 @@ const db = require('../shared/db');
 const authSession = require('../shared/auth-session');
 const { seedIfEmpty } = require('../shared/seed');
 const academy = require('../shared/academy');
-const { JALALI_MONTHS, todayJalali, formatJalali, faNum } = require('../shared/jalali');
+const { JALALI_MONTHS, todayJalali, formatJalali, formatJalaliShort, parseAnyToIso, faNum, enNum } = require('../shared/jalali');
 
 function todayISODate() {
   return new Date().toISOString().slice(0, 10);
@@ -83,6 +83,23 @@ function needCoach(ctx) {
     return null;
   }
   return u;
+}
+
+function coachDisc(u) {
+  return String(u?.discipline || u?.style || '').trim();
+}
+
+function memberMatchesCoach(u, m) {
+  if (!m || m.role !== 'member') return false;
+  const disc = coachDisc(u);
+  if (!disc) return true;
+  return String(m.discipline || m.style || '').trim() === disc;
+}
+
+function filterMembersForCoach(u, members) {
+  const disc = coachDisc(u);
+  if (!disc) return members;
+  return members.filter((m) => String(m.discipline || m.style || '').trim() === disc);
 }
 
 function bad(ctx, msg, status = 400) {
@@ -207,13 +224,15 @@ app.get('/api/config', (ctx) => {
     jalaliYear: j.jy,
     jalaliMonth: j.jm,
     memberPort: MEMBER_PORT,
-    peerSiteUrl: ctx.req.headers['x-dojo-proxy'] === '1' ? '/' : '/member/',
-    membersSiteUrl: MEMBERS_SITE_URL,
+    peerSiteUrl: null,
+    membersSiteUrl: null,
     months: JALALI_MONTHS,
     belts: ['سفید', 'زرد', 'نارنجی', 'سبز', 'آبی', 'قهوه‌ای', 'مشکی دان ۱', 'مشکی دان ۲', 'مشکی دان ۳', 'مشکی دان ۴'],
     disciplines: ['کاراته', 'کراسفیت', 'بوکس', 'ژیمناستیک', 'موی تای'],
     supportPhone: '+989016399804',
-    baleLink: 'https://ble.ir/+989016399804',
+    baleChannelId: '@ArsalanDojosportsacademy',
+    baleLink: 'https://ble.ir/ArsalanDojosportsacademy',
+    address: 'تهران، باغستان، خادم‌آباد، میدان خاتم‌النبیین، جنب فروشگاه ۷',
     geminiConfigured: hasGemini,
     geminiStatus: hasGemini ? 'پیکربندی شده' : 'تنظیم نشده'
   });
@@ -369,29 +388,29 @@ app.get('/api/overview', (ctx) => {
   const u = needCoach(ctx);
   if (!u) return;
   const j = todayJalali();
+  const disc = coachDisc(u);
+  const allScopedMembers = filterMembersForCoach(u, db.listMembers());
+  const allowedIds = new Set(allScopedMembers.map((m) => m.id));
   const doneFeed = db.all(
     `SELECT pa.*, u.full_name, u.avatar_color, (u.avatar_key IS NOT NULL OR (u.avatar_photo IS NOT NULL AND u.avatar_photo != '')) AS has_photo, u.avatar_updated_at AS photo_updated_at, u.belt, p.title AS plan_title
      FROM plan_assignments pa JOIN users u ON u.id = pa.user_id JOIN plans p ON p.id = pa.plan_id
-     WHERE pa.verified=1 AND p.verified=1 AND u.verified=1 AND pa.status = 'done' ORDER BY pa.completed_at DESC LIMIT 8`
-  );
+     WHERE pa.verified=1 AND p.verified=1 AND u.verified=1 AND pa.status = 'done' ORDER BY pa.completed_at DESC LIMIT 30`
+  ).filter((r) => allowedIds.has(r.user_id)).slice(0, 8);
   const selfReports = db.all(
     `SELECT sr.*, u.full_name FROM self_reports sr JOIN users u ON u.id = sr.user_id
-     WHERE sr.verified=1 AND u.verified=1 ORDER BY sr.created_at DESC LIMIT 8`
-  );
-  const latestMembers = db.all(
-    "SELECT id, full_name, username, belt, avatar_color, (avatar_key IS NOT NULL OR (avatar_photo IS NOT NULL AND avatar_photo != '')) AS has_photo, avatar_updated_at AS photo_updated_at, last_seen_at, join_date, created_at FROM users WHERE verified=1 AND role='member' ORDER BY created_at DESC LIMIT 5"
-  ).map((m) => ({
+     WHERE sr.verified=1 AND u.verified=1 ORDER BY sr.created_at DESC LIMIT 30`
+  ).filter((r) => allowedIds.has(r.user_id)).slice(0, 8);
+  const latestMembers = filterMembersForCoach(u, db.all(
+    "SELECT id, full_name, username, belt, discipline, style, avatar_color, (avatar_key IS NOT NULL OR (avatar_photo IS NOT NULL AND avatar_photo != '')) AS has_photo, avatar_updated_at AS photo_updated_at, last_seen_at, join_date, created_at FROM users WHERE verified=1 AND role='member' ORDER BY created_at DESC LIMIT 40"
+  )).slice(0, 5).map((m) => ({
     ...m,
     has_photo: !!m.has_photo,
     is_online: db.isUserOnline(m.last_seen_at)
   }));
-  const pendingReceipts = db.get(
-    "SELECT COUNT(*) AS c FROM tuition_receipts r JOIN users u ON u.id = r.user_id WHERE r.status = 'pending' AND u.verified = 1"
-  ).c;
-  const activeMembers = db.listMembers({ active: 1 });
+  const activeMembers = filterMembersForCoach(u, db.listMembers({ active: 1 }));
   const onlineCount = activeMembers.filter((m) => db.isUserOnline(m.last_seen_at)).length;
   const careAlerts = activeMembers.map((m) => {
-    const care = db.memberCareStatus(m.id, j.jy, j.jm, j.jd);
+    const abs = db.consecutiveAbsences(m.id);
     return {
       id: m.id,
       full_name: m.full_name,
@@ -403,13 +422,28 @@ app.get('/api/overview', (ctx) => {
       photo_updated_at: m.avatar_updated_at || null,
       last_seen_at: m.last_seen_at || null,
       is_online: db.isUserOnline(m.last_seen_at),
-      ...care
+      consecutive_absences: abs,
+      needs_absence_followup: abs >= 2
     };
-  }).filter((m) => m.needs_absence_followup || m.tuition_status === 'overdue' || m.tuition_status === 'due_soon');
+  }).filter((m) => m.needs_absence_followup);
+  const baseStats = db.stats();
+  const scopedProgressThisMonth = allScopedMembers.filter((m) => {
+    const row = db.progressRow(m.id, j.jy, j.jm);
+    return row && row.verified;
+  }).length;
+  const stats = disc
+    ? {
+        ...baseStats,
+        members: allScopedMembers.length,
+        activeMembers: activeMembers.length,
+        thisMonth: scopedProgressThisMonth,
+        onlineMembers: onlineCount
+      }
+    : { ...baseStats, onlineMembers: onlineCount };
   ctx.json({
     ok: true,
-    stats: { ...db.stats(), onlineMembers: onlineCount },
-    pendingReceipts,
+    coachDiscipline: disc || null,
+    stats,
     careAlerts,
     today: formatJalali(new Date()),
     jalali: { year: j.jy, month: j.jm, day: j.jd, monthName: JALALI_MONTHS[j.jm - 1] },
@@ -417,7 +451,7 @@ app.get('/api/overview', (ctx) => {
     doneFeed,
     selfReports,
     latestMembers,
-    plans: db.listPlans().slice(0, 5),
+    plans: db.listPlans().filter((p) => !disc || !p.sport || p.sport === disc || p.author_id === u.id).slice(0, 5),
     announcements: db.listAnnouncements().slice(0, 5),
     notifications: db.notificationsFor(u.id, 15)
   });
@@ -426,8 +460,10 @@ app.get('/api/overview', (ctx) => {
 /* -------------------------------- شاگردان -------------------------------- */
 
 app.get('/api/members', (ctx) => {
-  if (!needCoach(ctx)) return;
-  const rows = db.listMembers({ q: ctx.query.q, belt: ctx.query.belt });
+  const u = needCoach(ctx);
+  if (!u) return;
+  const disc = coachDisc(u);
+  const rows = filterMembersForCoach(u, db.listMembers({ q: ctx.query.q, belt: ctx.query.belt }));
   const j = todayJalali();
   const discFilter = String(ctx.query.discipline || '').trim();
   const activeFilter = ctx.query.active;
@@ -443,27 +479,30 @@ app.get('/api/members', (ctx) => {
       const filled = pr.filter((r) => r.overall !== null);
       const last = [...pr].sort((a, b) => b.month - a.month)[0] || null;
       const pending = db.get('SELECT COUNT(*) AS c FROM plan_assignments WHERE verified=1 AND plan_id IN (SELECT id FROM plans WHERE verified=1) AND user_id = ? AND status != ?', m.id, 'done').c;
-      const care = db.memberCareStatus(m.id, j.jy, j.jm, j.jd);
+      const abs = db.consecutiveAbsences(m.id);
       return {
         ...db.publicUser(m),
         avg: filled.length ? Math.round(filled.reduce((s, r) => s + r.overall, 0) / filled.length) : null,
         last_overall: last ? last.overall : null,
         last_month: last ? last.month : null,
         pending,
-        ...care
+        consecutive_absences: abs,
+        needs_absence_followup: abs >= 2
       };
     });
   ctx.json({
     ok: true,
+    coachDiscipline: disc || null,
     members,
-    belts: db.all("SELECT DISTINCT belt FROM users WHERE verified=1 AND role='member' AND belt IS NOT NULL ORDER BY belt").map((r) => r.belt),
-    disciplines: db.all("SELECT DISTINCT COALESCE(discipline, style) AS d FROM users WHERE verified=1 AND role='member' AND COALESCE(discipline, style) IS NOT NULL AND COALESCE(discipline, style) != '' ORDER BY d").map((r) => r.d)
+    belts: [...new Set(rows.map((r) => r.belt).filter(Boolean))].sort(),
+    disciplines: disc ? [disc] : db.all("SELECT DISTINCT COALESCE(discipline, style) AS d FROM users WHERE verified=1 AND role='member' AND COALESCE(discipline, style) IS NOT NULL AND COALESCE(discipline, style) != '' ORDER BY d").map((r) => r.d)
   });
 });
 
 app.get('/api/members/presence', (ctx) => {
-  if (!needCoach(ctx)) return;
-  const rows = db.all("SELECT id, last_seen_at FROM users WHERE verified = 1 AND role = 'member'");
+  const u = needCoach(ctx);
+  if (!u) return;
+  const rows = filterMembersForCoach(u, db.all("SELECT id, discipline, style, last_seen_at FROM users WHERE verified = 1 AND role = 'member'"));
   const members = rows.map((m) => ({
     id: m.id,
     last_seen_at: m.last_seen_at || null,
@@ -477,6 +516,7 @@ app.post('/api/members', (ctx) => {
   const u = needCoach(ctx);
   if (!u) return;
   const b = ctx.body || {};
+  const disc = coachDisc(u);
   const fullName = sanitize(String(b.full_name || ''), 120);
   const username = String(b.username || '').trim().toLowerCase();
   if (!fullName) return bad(ctx, 'نام و نام خانوادگی الزامی است');
@@ -488,18 +528,28 @@ app.post('/api/members', (ctx) => {
   if (typeof password !== 'string' || password.length < 6 || password.length > 512) {
     return bad(ctx, 'رمز عبور باید بین ۶ تا ۵۱۲ کاراکتر باشد');
   }
+  const fields = pickMemberFields(b);
+  const reqDisc = String(fields.discipline || fields.style || '').trim();
+  if (disc) {
+    if (reqDisc && reqDisc !== disc) {
+      return bad(ctx, `شما فقط مجاز به ثبت شاگرد در رشتهٔ ${disc} هستید`, 403);
+    }
+    fields.discipline = disc;
+    fields.style = disc;
+  }
   const member = db.createUser({
-    ...pickMemberFields(b),
+    ...fields,
     full_name: fullName,
     username,
     password
   }, 'member');
   db.logActivity(u.id, u.full_name, 'شاگرد جدید ثبت کرد', member.full_name);
 
-  // اگر تمرین‌های «برای همه» فعال باشند، به او هم اختصاص بده
   for (const plan of db.all('SELECT * FROM plans WHERE verified=1 AND target_all = 1')) {
-    db.run('INSERT OR IGNORE INTO plan_assignments (plan_id, user_id, status, assigned_at) VALUES (?,?,?,?)',
-      plan.id, member.id, 'todo', db.now());
+    if (!plan.sport || !disc || plan.sport === disc) {
+      db.run('INSERT OR IGNORE INTO plan_assignments (plan_id, user_id, status, assigned_at) VALUES (?,?,?,?)',
+        plan.id, member.id, 'todo', db.now());
+    }
   }
   db.pushNotification(member.id, {
     type: 'welcome',
@@ -510,11 +560,13 @@ app.post('/api/members', (ctx) => {
 });
 
 app.get('/api/members/:id', (ctx) => {
-  if (!needCoach(ctx)) return;
+  const u = needCoach(ctx);
+  if (!u) return;
   const id = parseId(ctx.params.id);
   if (!id) return bad(ctx, 'شناسه شاگرد نامعتبر است');
   const m = db.findById(id);
   if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
+  if (!memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
   const years = db.all('SELECT DISTINCT year FROM progress WHERE verified=1 ORDER BY year DESC').map((r) => r.year);
   const year = parseYearParam(ctx.query.year, todayJalali().jy);
   if (year === null) return bad(ctx, 'سال شمسی معتبر نیست');
@@ -524,34 +576,58 @@ app.get('/api/members/:id', (ctx) => {
     `SELECT pa.*, p.title, p.category, p.due_on FROM plan_assignments pa JOIN plans p ON p.id = pa.plan_id
      WHERE pa.verified=1 AND p.verified=1 AND pa.user_id = ? ORDER BY p.created_at DESC`, m.id
   );
+  const attRows = db.all('SELECT session_date, status, note FROM member_attendance WHERE user_id = ? ORDER BY session_date DESC LIMIT 20', m.id)
+    .map((r) => ({ ...r, session_date_jalali: formatJalaliShort(r.session_date + 'T12:00:00Z') }));
+  const attendanceSummary = {
+    present: attRows.filter((a) => a.status === 'present').length,
+    absent: attRows.filter((a) => a.status === 'absent').length,
+    excused: attRows.filter((a) => a.status === 'excused').length,
+    consecutive_absences: db.consecutiveAbsences(m.id),
+    recent: attRows.slice(0, 10)
+  };
+  const examItems = db.listCoachExamItems(u.id, coachDisc(u));
+  const examItemScores = db.listCoachExamScores({ user_id: m.id, coach_id: u.id, year });
+  const memberPublic = db.publicUser(m);
+  memberPublic.birth_date_jalali = memberPublic.birth_date && /^\d{4}-\d{2}-\d{2}/.test(memberPublic.birth_date)
+    ? formatJalaliShort(memberPublic.birth_date.slice(0, 10) + 'T12:00:00Z') : (memberPublic.birth_date || null);
+  memberPublic.join_date_jalali = memberPublic.join_date && /^\d{4}-\d{2}-\d{2}/.test(memberPublic.join_date)
+    ? formatJalaliShort(memberPublic.join_date.slice(0, 10) + 'T12:00:00Z') : (memberPublic.join_date || null);
   ctx.json({
     ok: true,
-    member: db.publicUser(m),
+    member: memberPublic,
     years: years.includes(year) ? years : [year, ...years],
     year,
     progress: prog.months,
     reports,
     plans,
+    attendanceSummary,
+    examItems,
+    examItemScores,
     activity: db.all('SELECT * FROM activity WHERE verified=1 AND actor_id = ? ORDER BY created_at DESC LIMIT 10', m.id)
+      .map((a) => ({ ...a, created_at_jalali: formatJalaliShort(a.created_at) }))
   });
 });
 
 app.get('/api/members/:id/insurance', (ctx) => {
-  if (!needCoach(ctx)) return;
+  const u = needCoach(ctx);
+  if (!u) return;
   const id = parseId(ctx.params.id);
   if (!id) return bad(ctx, 'شناسه شاگرد نامعتبر است');
   const m = db.findById(id);
   if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
+  if (!memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
   const ins = db.getUserInsurance(m.id);
   ctx.json({ ok: true, ...(ins || { has_insurance: false, file_data: null, file_name: null, storage_url: null, updated_at: null }) });
 });
 
 app.get('/api/members/:id/photo', (ctx) => {
-  if (!needCoach(ctx)) return;
+  const u = needCoach(ctx);
+  if (!u) return;
   const id = parseId(ctx.params.id);
   if (!id) return bad(ctx, 'شناسه شاگرد نامعتبر است');
   const m = db.findById(id);
   if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
+  if (!memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
   const photo = db.getUserPhoto(m.id);
   if (!photo || (!photo.buffer && !photo.photo_data)) return bad(ctx, 'عکس پروفایل ثبت نشده است', 404);
   if (photo.buffer) return ctx.binary(photo.buffer, photo.mime, { etag: photo.etag });
@@ -565,8 +641,14 @@ app.put('/api/members/:id', (ctx) => {
   if (!id) return bad(ctx, 'شناسه شاگرد نامعتبر است');
   const m = db.findById(id);
   if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
+  if (!memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
   const b = ctx.body || {};
   const patch = pickMemberFields(b);
+  const disc = coachDisc(u);
+  if (disc) {
+    const newDisc = String(patch.discipline || patch.style || '').trim();
+    if (newDisc && newDisc !== disc) return bad(ctx, `انتقال شاگرد به رشتهٔ دیگر از پنل مربی مجاز نیست`, 403);
+  }
   const updated = db.updateUser(m.id, patch);
   db.logActivity(u.id, u.full_name, 'اطلاعات شاگرد را ویرایش کرد', updated.full_name);
   ctx.json({ ok: true, member: db.publicUser(updated) });
@@ -580,6 +662,7 @@ app.post('/api/members/:id/password', (ctx) => {
   if (!id) return bad(ctx, 'شناسه شاگرد نامعتبر است');
   const m = db.findById(id);
   if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
+  if (!memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
   const next = (ctx.body || {}).password;
   if (typeof next !== 'string' || next.length < 6 || next.length > 512) {
     return bad(ctx, 'رمز عبور باید بین ۶ تا ۵۱۲ کاراکتر باشد');
@@ -596,8 +679,8 @@ app.delete('/api/members/:id', (ctx) => {
   if (!id) return bad(ctx, 'شناسه شاگرد نامعتبر است');
   const m = db.findById(id);
   if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
-  if (db.get('SELECT record_id FROM academy_record_people WHERE user_id=? LIMIT 1', m.id) || db.get('SELECT id FROM academy_records WHERE user_id=? OR author_id=? LIMIT 1', m.id, m.id)) return bad(ctx, 'برای حفظ سوابق، حساب را غیرفعال کنید؛ این فرد سابقهٔ آکادمی دارد', 409);
-  db.deleteUser(m.id);
+  if (!memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
+  db.deleteMemberCascade(m.id, u.id);
   db.logActivity(u.id, u.full_name, 'شاگرد را حذف کرد', m.full_name);
   ctx.json({ ok: true });
 });
@@ -610,6 +693,7 @@ app.post('/api/members/:id/impersonate', (ctx) => {
   if (!id) return bad(ctx, 'شناسه شاگرد نامعتبر است');
   const m = db.findById(id);
   if (!m || m.role !== 'member' || !m.active) return bad(ctx, 'شاگرد پیدا نشد', 404);
+  if (!memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
   const token = require('node:crypto').randomBytes(24).toString('hex');
   db.run('INSERT INTO impersonations (token, user_id, created_at) VALUES (?,?,?)', token, m.id, db.now());
   db.logActivity(u.id, u.full_name, 'پنل شاگرد را مشاهده کرد', m.full_name);
@@ -623,15 +707,10 @@ app.post('/api/members/:id/remind', (ctx) => {
   if (!id) return bad(ctx, 'شناسه شاگرد نامعتبر است');
   const m = db.findById(id);
   if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
+  if (!memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
   const b = ctx.body || {};
-  const kind = ['tuition', 'absence', 'custom'].includes(b.kind) ? b.kind : 'tuition';
-  const j = todayJalali();
+  const kind = ['absence', 'custom'].includes(b.kind) ? b.kind : 'custom';
   const defaults = {
-    tuition: {
-      type: 'reminder_tuition',
-      title: `یادآوری تمدید شهریه ${JALALI_MONTHS[j.jm - 1]}`,
-      body: `سلام ${m.full_name} عزیز، لطفاً پس از واریز شهریه ماه ${JALALI_MONTHS[j.jm - 1]} ${faNum(j.jy)}، فیش پرداختی را در بخش «پرداخت شهریه» ثبت کنید.`
-    },
     absence: {
       type: 'reminder_absence',
       title: 'پیگیری غیبت در کلاس‌های دوجو',
@@ -651,18 +730,34 @@ app.post('/api/members/:id/remind', (ctx) => {
   ctx.json({ ok: true });
 });
 
-/* --------------------------- حضور و غیاب و شهریه -------------------------- */
+/* --------------------------- حضور و غیاب (شهریه فقط برای مدیریت) -------------------------- */
 
 app.get('/api/attendance', (ctx) => {
-  if (!needCoach(ctx)) return;
-  const date = String(ctx.query.date || todayISODate()).slice(0, 10);
-  if (!isValidIsoDate(date)) return bad(ctx, 'تاریخ معتبر نیست');
+  const u = needCoach(ctx);
+  if (!u) return;
+  let date = todayISODate();
+  if (ctx.query.date !== undefined && String(ctx.query.date).trim() !== '') {
+    try {
+      date = parseAnyToIso(ctx.query.date);
+    } catch {
+      return bad(ctx, 'تاریخ معتبر نیست');
+    }
+  }
+  const disc = coachDisc(u);
+  const myClasses = academy.records('classes').filter((c) => c.data.coach_id === u.id || (disc && c.data.discipline === disc));
+  const classId = ctx.query.class_id ? parseId(ctx.query.class_id) : null;
+  let classMemberSet = null;
+  if (classId) {
+    const cls = myClasses.find((c) => c.id === classId);
+    if (!cls) return bad(ctx, 'کلاس انتخاب‌شده در دسترسی شما نیست', 403);
+    classMemberSet = new Set(cls.data.member_ids || []);
+  }
   const rows = db.listAttendanceByDate(date);
   const byUser = new Map(rows.map((r) => [r.user_id, r]));
-  const j = todayJalali();
-  const members = db.listMembers({ active: 1 }).map((m) => {
+  const scoped = filterMembersForCoach(u, db.listMembers({ active: 1 }))
+    .filter((m) => !classMemberSet || classMemberSet.has(m.id));
+  const members = scoped.map((m) => {
     const rec = byUser.get(m.id);
-    const care = db.memberCareStatus(m.id, j.jy, j.jm, j.jd);
     return {
       id: m.id,
       full_name: m.full_name,
@@ -676,21 +771,35 @@ app.get('/api/attendance', (ctx) => {
       is_online: db.isUserOnline(m.last_seen_at),
       status: rec ? rec.status : null,
       note: rec ? (rec.note || '') : '',
-      consecutive_absences: care.consecutive_absences,
-      tuition_status: care.tuition_status
+      class_id: rec ? (rec.class_id || null) : null,
+      consecutive_absences: db.consecutiveAbsences(m.id)
     };
   });
-  ctx.json({ ok: true, date, members });
+  ctx.json({
+    ok: true,
+    date,
+    date_jalali: formatJalaliShort(date + 'T12:00:00Z'),
+    classes: myClasses.map((c) => ({ id: c.id, title: c.data.title, discipline: c.data.discipline, group: c.data.group })),
+    members
+  });
 });
 
 app.post('/api/attendance', (ctx) => {
   const u = needCoach(ctx);
   if (!u) return;
   const b = ctx.body || {};
-  const session_date = String(b.session_date || todayISODate()).slice(0, 10);
+  let session_date = todayISODate();
+  if (b.session_date !== undefined && b.session_date !== null && String(b.session_date).trim() !== '') {
+    try {
+      session_date = parseAnyToIso(b.session_date);
+    } catch {
+      return bad(ctx, 'تاریخ جلسه معتبر نیست');
+    }
+  }
   if (!isValidIsoDate(session_date)) return bad(ctx, 'تاریخ جلسه معتبر نیست');
   if (session_date > todayISODate()) return bad(ctx, 'امکان ثبت حضور و غیاب برای تاریخ آینده وجود ندارد');
 
+  const classId = b.class_id ? parseId(b.class_id) : null;
   const entries = Array.isArray(b.entries)
     ? b.entries
     : (b.user_id ? [{ user_id: b.user_id, status: b.status, note: b.note }] : []);
@@ -703,6 +812,9 @@ app.post('/api/attendance', (ctx) => {
     if (!uid) continue;
     const m = db.findById(uid);
     if (!m || m.role !== 'member') continue;
+    if (!memberMatchesCoach(u, m)) {
+      return bad(ctx, `مربی فقط مجاز به ثبت حضور و غیاب شاگردان رشتهٔ ${coachDisc(u)} است`, 403);
+    }
     if (!['present', 'absent', 'excused'].includes(item.status)) {
       return bad(ctx, 'وضعیت حضور نامعتبر است');
     }
@@ -710,93 +822,95 @@ app.post('/api/attendance', (ctx) => {
       user_id: m.id,
       session_date,
       status: item.status,
-      note: item.note ? sanitize(String(item.note), 300) : null
+      note: item.note ? sanitize(String(item.note), 300) : null,
+      class_id: classId
     });
   }
   if (!normalized.length) return bad(ctx, 'شاگرد معتبری در لیست یافت نشد', 404);
 
   let savedCount = 0;
+  let submission = null;
+  const dateFa = formatJalaliShort(session_date + 'T12:00:00Z');
   db.execWithRetry('BEGIN IMMEDIATE');
   try {
     for (const item of normalized) {
       db.recordAttendance(item, u.id);
       savedCount += 1;
     }
+    submission = db.createAttendanceSubmission({
+      coach_id: u.id,
+      class_id: classId,
+      discipline: coachDisc(u) || null,
+      session_date,
+      entries: normalized.map(({ user_id, status, note }) => ({ user_id, status, note })),
+      note: b.note ? sanitize(String(b.note), 500) : null
+    });
+    for (const adm of db.all('SELECT u.id FROM academy_admins a JOIN users u ON u.id = a.user_id WHERE u.active = 1')) {
+      db.pushNotification(adm.id, {
+        type: 'attendance_report',
+        title: `گزارش حضور و غیاب از ${u.full_name}`,
+        body: `${coachDisc(u) || 'کلاس'} — ${dateFa} (حاضر: ${faNum(submission.present_count)}، غایب: ${faNum(submission.absent_count)}، موجه: ${faNum(submission.excused_count)})`
+      });
+    }
     db.db.exec('COMMIT');
   } catch (err) {
     try { db.db.exec('ROLLBACK'); } catch { /* ignore */ }
     throw err;
   }
-  db.logActivity(u.id, u.full_name, 'حضور و غیاب را ثبت کرد', `${session_date} (${faNum(savedCount)} نفر)`);
-  ctx.json({ ok: true, saved: savedCount, date: session_date });
+  db.logActivity(u.id, u.full_name, 'حضور و غیاب را ثبت و به مدیریت ارسال کرد', `${dateFa} (${faNum(savedCount)} نفر)`);
+  ctx.json({
+    ok: true,
+    saved: savedCount,
+    date: session_date,
+    date_jalali: dateFa,
+    forwardedToAdmin: true,
+    submissionId: submission ? submission.id : null
+  });
 });
 
 app.get('/api/tuition/receipts', (ctx) => {
   if (!needCoach(ctx)) return;
-  const status = ['pending', 'approved', 'rejected'].includes(ctx.query.status) ? ctx.query.status : undefined;
-  const year = ctx.query.year !== undefined && ctx.query.year !== '' ? parseYearParam(ctx.query.year, null) : undefined;
-  if (year === null) return bad(ctx, 'سال شمسی معتبر نیست');
-  let month;
-  if (ctx.query.month !== undefined && ctx.query.month !== '') {
-    const m = Number(ctx.query.month);
-    if (!Number.isInteger(m) || m < 1 || m > 12) return bad(ctx, 'ماه معتبر نیست');
-    month = m;
-  }
-  const receipts = db.listTuitionReceipts({ status, year, month, limit: 150 });
-  const pendingCount = db.get("SELECT COUNT(*) AS c FROM tuition_receipts r JOIN users u ON u.id = r.user_id WHERE r.status = 'pending' AND u.verified = 1").c;
-  ctx.json({ ok: true, receipts, pendingCount });
+  return bad(ctx, 'بخش شهریه فقط در اختیار مدیریت است', 403);
 });
 
 app.get('/api/tuition/receipts/:id/image', (ctx) => {
   if (!needCoach(ctx)) return;
-  const id = parseId(ctx.params.id);
-  if (!id) return bad(ctx, 'شناسه فیش نامعتبر است');
-  const item = db.getTuitionReceiptImage(id);
-  if (!item) return bad(ctx, 'فیش پیدا نشد', 404);
-  if (item.buffer) return ctx.binary(item.buffer, item.mime, { etag: item.etag });
-  if (item.dataUrl) return ctx.image(item.dataUrl);
-  return bad(ctx, 'تصویر فیش ثبت نشده است', 404);
+  return bad(ctx, 'بخش شهریه فقط در اختیار مدیریت است', 403);
 });
 
 app.post('/api/tuition/receipts/:id/review', (ctx) => {
-  const u = needCoach(ctx);
-  if (!u) return;
-  const id = parseId(ctx.params.id);
-  if (!id) return bad(ctx, 'شناسه فیش نامعتبر است');
-  const b = ctx.body || {};
-  const status = b.status;
-  if (!['approved', 'rejected'].includes(status)) return bad(ctx, 'وضعیت بررسی باید تایید یا رد باشد');
-  const coach_note = b.coach_note ? sanitize(String(b.coach_note).trim(), 500) : '';
-  const updated = db.reviewTuitionReceipt(id, { status, coach_note }, u.id);
-  if (!updated) return bad(ctx, 'فیش مورد نظر پیدا نشد', 404);
-
-  const member = db.findById(updated.user_id);
-  const periodLabel = `${JALALI_MONTHS[updated.month - 1]} ${faNum(updated.year)}`;
-  db.pushNotification(updated.user_id, {
-    type: 'tuition_review',
-    title: status === 'approved' ? `فیش شهریه ${periodLabel} تایید شد ✓` : `فیش شهریه ${periodLabel} تایید نشد`,
-    body: coach_note || (status === 'approved' ? `پرداخت با کد پیگیری ${updated.tracking_code} تایید گردید.` : 'لطفاً جزئیات فیش را بررسی و مجدداً ارسال کنید.')
-  });
-  db.logActivity(u.id, u.full_name, status === 'approved' ? 'فیش شهریه را تایید کرد' : 'فیش شهریه را رد کرد', `${member ? member.full_name : 'شاگرد'} — ${periodLabel}`);
-  ctx.json({ ok: true, receipt: updated });
+  if (!needCoach(ctx)) return;
+  return bad(ctx, 'بخش شهریه فقط در اختیار مدیریت است', 403);
 });
 
 /* -------------------------------- تمرینات -------------------------------- */
 
 app.get('/api/plans', (ctx) => {
-  if (!needCoach(ctx)) return;
-  ctx.json({ ok: true, plans: db.listPlans() });
+  const u = needCoach(ctx);
+  if (!u) return;
+  const disc = coachDisc(u);
+  const plans = db.listPlans().filter((p) => !disc || !p.sport || p.sport === disc || p.author_id === u.id);
+  ctx.json({ ok: true, plans });
 });
 
 app.post('/api/plans', (ctx) => {
   const u = needCoach(ctx);
   if (!u) return;
   const b = ctx.body || {};
+  const disc = coachDisc(u);
   const title = sanitize(String(b.title || ''), 160);
   if (!title) return bad(ctx, 'عنوان تمرین الزامی است');
   let targets = Array.isArray(b.member_ids) ? b.member_ids.map(parseId).filter(Boolean) : [];
   if (!targets.length && !b.all_members) return bad(ctx, 'حداقل یک شاگرد را انتخاب کنید');
-  if (b.all_members) targets = [];
+  if (b.all_members) {
+    targets = disc ? filterMembersForCoach(u, db.listMembers({ active: 1 })).map((m) => m.id) : [];
+  } else {
+    for (const uid of targets) {
+      const m = db.findById(uid);
+      if (!m || m.role !== 'member') continue;
+      if (!memberMatchesCoach(u, m)) return bad(ctx, `شاگرد انتخابی در رشتهٔ ${disc} نیست`, 403);
+    }
+  }
   const plan = db.createPlan({
     author_id: u.id,
     title,
@@ -807,19 +921,24 @@ app.post('/api/plans', (ctx) => {
     due_on: b.due_on,
     duration: b.duration ? sanitize(String(b.duration), 60) : null,
     targets,
-    all_members: !!b.all_members,
-    sport: b.sport ? sanitize(String(b.sport), 60) : null
+    all_members: !disc && !!b.all_members,
+    sport: disc || (b.sport ? sanitize(String(b.sport), 60) : null)
   });
   db.logActivity(u.id, u.full_name, 'تمرین ارسال کرد', `${plan.title} — ${plan.total} شاگرد`);
   ctx.json({ ok: true, plan });
 });
 
 app.get('/api/plans/:id', (ctx) => {
-  if (!needCoach(ctx)) return;
+  const u = needCoach(ctx);
+  if (!u) return;
   const id = parseId(ctx.params.id);
   if (!id) return bad(ctx, 'شناسه تمرین نامعتبر است');
   const plan = db.getPlan(id);
   if (!plan) return bad(ctx, 'تمرین پیدا نشد', 404);
+  const disc = coachDisc(u);
+  if (disc && plan.sport && plan.sport !== disc && plan.author_id !== u.id) {
+    return bad(ctx, 'دسترسی به تمرین رشتهٔ دیگر مجاز نیست', 403);
+  }
   ctx.json({ ok: true, plan });
 });
 
@@ -830,6 +949,10 @@ app.put('/api/plans/:id', (ctx) => {
   if (!id) return bad(ctx, 'شناسه تمرین نامعتبر است');
   const plan = db.getPlan(id);
   if (!plan) return bad(ctx, 'تمرین پیدا نشد', 404);
+  const disc = coachDisc(u);
+  if (disc && plan.sport && plan.sport !== disc && plan.author_id !== u.id) {
+    return bad(ctx, 'دسترسی به تمرین رشتهٔ دیگر مجاز نیست', 403);
+  }
   const b = ctx.body || {};
   const patch = {};
   if (b.title !== undefined) patch.title = sanitize(String(b.title), 160);
@@ -851,6 +974,10 @@ app.delete('/api/plans/:id', (ctx) => {
   if (!id) return bad(ctx, 'شناسه تمرین نامعتبر است');
   const plan = db.getPlan(id);
   if (!plan) return bad(ctx, 'تمرین پیدا نشد', 404);
+  const disc = coachDisc(u);
+  if (disc && plan.sport && plan.sport !== disc && plan.author_id !== u.id) {
+    return bad(ctx, 'دسترسی به تمرین رشتهٔ دیگر مجاز نیست', 403);
+  }
   db.deletePlan(plan.id);
   db.logActivity(u.id, u.full_name, 'تمرین را حذف کرد', plan.title);
   ctx.json({ ok: true });
@@ -867,6 +994,7 @@ app.post('/api/plans/:id/assign', (ctx) => {
   for (const uid of ids) {
     const m = db.findById(uid);
     if (!m || m.role !== 'member') continue;
+    if (!memberMatchesCoach(u, m)) return bad(ctx, `شاگرد در رشتهٔ ${coachDisc(u)} نیست`, 403);
     const added = db.run('INSERT OR IGNORE INTO plan_assignments (plan_id, user_id, status, assigned_at) VALUES (?,?,?,?)',
       plan.id, uid, 'todo', db.now());
     if (added.changes > 0) {
@@ -884,6 +1012,8 @@ app.put('/api/assignments/:id', (ctx) => {
   if (!id) return bad(ctx, 'شناسه تخصیص نامعتبر است');
   const a = db.get('SELECT * FROM plan_assignments WHERE id = ?', id);
   if (!a) return bad(ctx, 'تخصیص پیدا نشد', 404);
+  const targetMember = db.findById(a.user_id);
+  if (!memberMatchesCoach(u, targetMember)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
   const { status, coach_note } = ctx.body || {};
   const cleanNote = coach_note === undefined ? undefined : (coach_note === null ? '' : sanitize(String(coach_note), 1000));
   const fields = [];
@@ -895,31 +1025,145 @@ app.put('/api/assignments/:id', (ctx) => {
     db.run(`UPDATE plan_assignments SET ${fields.join(', ')} WHERE id = ?`, ...values);
   }
   if (cleanNote) {
-    const m = db.findById(a.user_id);
     const p = db.get('SELECT title FROM plans WHERE id = ?', a.plan_id);
     db.pushNotification(a.user_id, {
       type: 'feedback',
       title: 'بازخورد مربی',
       body: `${p ? p.title : 'تمرین'}: ${cleanNote}`
     });
-    db.logActivity(u.id, u.full_name, 'به تمرین شاگرد بازخورد داد', m ? m.full_name : null);
+    db.logActivity(u.id, u.full_name, 'به تمرین شاگرد بازخورد داد', targetMember ? targetMember.full_name : null);
   }
   ctx.json({ ok: true, assignment: db.get('SELECT * FROM plan_assignments WHERE id = ?', a.id) });
+});
+
+/* ----------------------- آیتم‌های اختصاصی آزمون مربی ----------------------- */
+
+app.get('/api/exam-items', (ctx) => {
+  const u = needCoach(ctx);
+  if (!u) return;
+  const items = db.listCoachExamItems(u.id, coachDisc(u));
+  ctx.json({ ok: true, items });
+});
+
+app.post('/api/exam-items', (ctx) => {
+  const u = needCoach(ctx);
+  if (!u) return;
+  const b = ctx.body || {};
+  const item = db.saveCoachExamItem(u.id, {
+    title: sanitize(String(b.title || ''), 80),
+    max_score: b.max_score === undefined || b.max_score === '' ? 100 : Number(enNum(b.max_score)),
+    sort_order: b.sort_order ? Number(enNum(b.sort_order)) : 0,
+    discipline: coachDisc(u) || null
+  });
+  db.logActivity(u.id, u.full_name, 'آیتم آزمون جدید افزود', item.title);
+  ctx.json({ ok: true, item }, 201);
+});
+
+app.put('/api/exam-items/:id', (ctx) => {
+  const u = needCoach(ctx);
+  if (!u) return;
+  const id = parseId(ctx.params.id);
+  if (!id) return bad(ctx, 'شناسه آیتم نامعتبر است');
+  const b = ctx.body || {};
+  const item = db.saveCoachExamItem(u.id, {
+    id,
+    title: sanitize(String(b.title || ''), 80),
+    max_score: b.max_score === undefined || b.max_score === '' ? 100 : Number(enNum(b.max_score)),
+    sort_order: b.sort_order ? Number(enNum(b.sort_order)) : 0,
+    discipline: coachDisc(u) || null
+  });
+  if (!item) return bad(ctx, 'آیتم آزمون پیدا نشد', 404);
+  ctx.json({ ok: true, item });
+});
+
+app.delete('/api/exam-items/:id', (ctx) => {
+  const u = needCoach(ctx);
+  if (!u) return;
+  const id = parseId(ctx.params.id);
+  if (!id) return bad(ctx, 'شناسه آیتم نامعتبر است');
+  if (!db.deleteCoachExamItem(id, u.id)) return bad(ctx, 'آیتم آزمون پیدا نشد', 404);
+  db.logActivity(u.id, u.full_name, 'آیتم آزمون را حذف کرد', String(id));
+  ctx.json({ ok: true });
+});
+
+app.post('/api/exam-items/reset-defaults', (ctx) => {
+  const u = needCoach(ctx);
+  if (!u) return;
+  const existing = db.all('SELECT title FROM coach_exam_items WHERE coach_id = ? AND active = 1', u.id).map((r) => r.title);
+  for (const title of db.DEFAULT_COACH_EXAM_ITEMS) {
+    if (!existing.includes(title)) {
+      db.saveCoachExamItem(u.id, { title, max_score: 100, discipline: coachDisc(u) || null });
+    }
+  }
+  ctx.json({ ok: true, items: db.listCoachExamItems(u.id, coachDisc(u)) });
+});
+
+app.get('/api/exam-item-scores', (ctx) => {
+  const u = needCoach(ctx);
+  if (!u) return;
+  const userId = parseId(ctx.query.user_id);
+  if (!userId) return bad(ctx, 'شناسه شاگرد معتبر نیست');
+  const m = db.findById(userId);
+  if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
+  if (!memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
+  const year = parseYearParam(ctx.query.year, todayJalali().jy);
+  if (year === null) return bad(ctx, 'سال شمسی معتبر نیست');
+  const month = ctx.query.month ? Number(ctx.query.month) : null;
+  const items = db.listCoachExamItems(u.id, coachDisc(u));
+  const scores = db.listCoachExamScores({ user_id: m.id, coach_id: u.id, year, month });
+  ctx.json({ ok: true, items, scores, year, month });
+});
+
+app.put('/api/exam-item-scores', (ctx) => {
+  const u = needCoach(ctx);
+  if (!u) return;
+  const b = ctx.body || {};
+  const userId = parseId(b.user_id);
+  const m = userId ? db.findById(userId) : null;
+  if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
+  if (!memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
+  const year = Number(enNum(b.year));
+  const month = Number(enNum(b.month));
+  if (!Number.isInteger(year) || year < 1300 || year > 1600 || !Number.isInteger(month) || month < 1 || month > 12) {
+    return bad(ctx, 'سال و ماه معتبر وارد کنید');
+  }
+  const entries = Array.isArray(b.scores) ? b.scores : [];
+  if (!entries.length) return bad(ctx, 'حداقل یک نمره وارد کنید');
+  const ownedIds = new Set(db.listCoachExamItems(u.id, coachDisc(u)).map((i) => i.id));
+  const saved = [];
+  for (const entry of entries) {
+    const itemId = parseId(entry && entry.item_id);
+    if (!itemId || !ownedIds.has(itemId)) return bad(ctx, 'آیتم آزمون متعلق به شما نیست', 403);
+    saved.push(db.saveCoachExamScore({
+      item_id: itemId,
+      user_id: m.id,
+      year,
+      month,
+      score: entry.score === '' || entry.score === null || entry.score === undefined ? null : enNum(entry.score),
+      note: entry.note ? sanitize(String(entry.note), 300) : null
+    }, u.id));
+  }
+  db.logActivity(u.id, u.full_name, 'نمرات آیتم‌های آزمون را ثبت کرد', `${m.full_name} — ${JALALI_MONTHS[month - 1]} ${year}`);
+  ctx.json({ ok: true, scores: saved });
 });
 
 /* ------------------------------ جدول پیشرفت ------------------------------ */
 
 app.get('/api/progress', (ctx) => {
-  if (!needCoach(ctx)) return;
+  const u = needCoach(ctx);
+  if (!u) return;
   const userId = parseId(ctx.query.user_id);
   if (!userId) return bad(ctx, 'شناسه شاگرد معتبر نیست');
   const m = db.findById(userId);
   if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
+  if (!memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
   const year = parseYearParam(ctx.query.year, todayJalali().jy);
   if (year === null) return bad(ctx, 'سال شمسی معتبر نیست');
-  const prog = db.progressYear(userId, year);
-  const reports = db.all('SELECT * FROM self_reports WHERE verified=1 AND user_id = ? AND year = ? ORDER BY month', userId, year);
-  ctx.json({ ok: true, member: db.publicUser(m), year, progress: prog.months, selfReports: reports });
+  const prog = db.progressYear(m.id, year);
+  const reports = db.all('SELECT * FROM self_reports WHERE verified=1 AND user_id = ? AND year = ? ORDER BY month', m.id, year);
+  const examItems = db.listCoachExamItems(u.id, coachDisc(u));
+  const examItemScores = db.listCoachExamScores({ user_id: m.id, coach_id: u.id, year });
+  ctx.json({ ok: true, member: db.publicUser(m), year, progress: prog.months, selfReports: reports, examItems, examItemScores });
 });
 
 app.put('/api/progress', (ctx) => {
@@ -929,6 +1173,7 @@ app.put('/api/progress', (ctx) => {
   const userId = parseId(b.user_id);
   const m = userId ? db.findById(userId) : null;
   if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
+  if (!memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
   const year = Number(b.year);
   const month = Number(b.month);
   if (!Number.isInteger(year) || year < 1300 || year > 1600 || !Number.isInteger(month) || month < 1 || month > 12) {
@@ -949,10 +1194,10 @@ app.put('/api/progress', (ctx) => {
   }, u.id);
   db.pushNotification(m.id, {
     type: 'progress',
-    title: `جدول پیشرفت ${JALALI_MONTHS[month - 1]} ${faNum(year)} ثبت شد`,
+    title: `نتایج آزمون ماهانه ${JALALI_MONTHS[month - 1]} ${faNum(year)} ثبت شد`,
     body: row.overall !== null ? `نمره کل: ${faNum(row.overall)} از ۱۰۰` : 'مربی مقادیر این ماه را ثبت کرد.'
   });
-  db.logActivity(u.id, u.full_name, 'جدول پیشرفت را به‌روزرسانی کرد', `${m.full_name} — ${JALALI_MONTHS[month - 1]} ${year}`);
+  db.logActivity(u.id, u.full_name, 'نتایج آزمون ماهانه را به‌روزرسانی کرد', `${m.full_name} — ${JALALI_MONTHS[month - 1]} ${year}`);
   ctx.json({ ok: true, progress: row });
 });
 
@@ -963,16 +1208,21 @@ app.delete('/api/progress/:id', (ctx) => {
   if (!id) return bad(ctx, 'شناسه رکورد نامعتبر است');
   const row = db.get('SELECT * FROM progress WHERE id = ?', id);
   if (!row) return bad(ctx, 'رکورد پیدا نشد', 404);
+  const m = db.findById(row.user_id);
+  if (m && !memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
   db.deleteProgress(row.id);
   db.logActivity(u.id, u.full_name, 'یک رکورد پیشرفت را حذف کرد', null);
   ctx.json({ ok: true });
 });
 
 app.get('/api/progress/club', (ctx) => {
-  if (!needCoach(ctx)) return;
+  const u = needCoach(ctx);
+  if (!u) return;
   const year = parseYearParam(ctx.query.year, todayJalali().jy);
   if (year === null) return bad(ctx, 'سال شمسی معتبر نیست');
-  ctx.json({ ok: true, year, rows: db.clubMatrix(year) });
+  const disc = coachDisc(u);
+  const rows = db.clubMatrix(year).filter((r) => !disc || String(r.member.discipline || r.member.style || '') === disc);
+  ctx.json({ ok: true, year, rows });
 });
 
 app.get('/api/years', (ctx) => {
@@ -984,11 +1234,13 @@ app.get('/api/years', (ctx) => {
 });
 
 app.get('/api/export/progress', (ctx) => {
-  if (!needCoach(ctx)) return;
+  const u = needCoach(ctx);
+  if (!u) return;
   const year = parseYearParam(ctx.query.year, todayJalali().jy);
   if (year === null) return bad(ctx, 'سال شمسی معتبر نیست');
+  const disc = coachDisc(u);
   if (ctx.query.detail === 'full') {
-    const members = db.listMembers();
+    const members = filterMembersForCoach(u, db.listMembers());
     const header = ['نام شاگرد', 'رشته', 'کمربند', 'سال', 'ماه', 'شماره ماه', 'جلسات', 'استقامت', 'قدرت', 'تکنیک', 'انعطاف', 'انضباط', 'وزن (کیلوگرم)', 'نمره کل', 'یادداشت مربی'];
     const lines = [csvRow(header)];
     for (const m of members) {
@@ -1018,7 +1270,7 @@ app.get('/api/export/progress', (ctx) => {
     ctx.text(csv, 200, 'text/csv; charset=utf-8');
     return;
   }
-  const rows = db.clubMatrix(year);
+  const rows = db.clubMatrix(year).filter((r) => !disc || String(r.member.discipline || r.member.style || '') === disc);
   const header = ['نام شاگرد', 'کمربند', ...JALALI_MONTHS.map((m) => m + ' ' + year), 'میانگین سال'];
   const lines = [csvRow(header)];
   for (const r of rows) {
@@ -1036,21 +1288,19 @@ app.get('/api/export/progress', (ctx) => {
 });
 
 app.get('/api/export/members', (ctx) => {
-  if (!needCoach(ctx)) return;
+  const u = needCoach(ctx);
+  if (!u) return;
   const j = todayJalali();
-  const tuitionLabel = { paid: 'پرداخت شده', pending: 'در انتظار تایید', due_soon: 'نزدیک سررسید', overdue: 'معوق', unpaid: 'ثبت نشده' };
-  const rows = db.listMembers();
-  const header = ['نام شاگرد', 'نام کاربری', 'رشته', 'کمربند', 'موبایل', 'وضعیت حساب', `میانگین ${j.jy}`, 'تمرین باز', `شهریه ${JALALI_MONTHS[j.jm - 1]}`, 'غیبت متوالی', 'نیاز به پیگیری'];
+  const rows = filterMembersForCoach(u, db.listMembers());
+  const header = ['نام شاگرد', 'نام کاربری', 'رشته', 'کمربند', 'موبایل', 'وضعیت حساب', `میانگین ${j.jy}`, 'تمرین باز', 'غیبت متوالی', 'نیاز به پیگیری'];
   const lines = [csvRow(header)];
   for (const m of rows) {
     const { rows: pr } = db.progressYear(m.id, j.jy);
     const filled = pr.filter((r) => r.overall !== null);
     const avg = filled.length ? Math.round(filled.reduce((s, r) => s + r.overall, 0) / filled.length) : '-';
     const pending = db.get('SELECT COUNT(*) AS c FROM plan_assignments WHERE verified=1 AND plan_id IN (SELECT id FROM plans WHERE verified=1) AND user_id = ? AND status != ?', m.id, 'done').c;
-    const care = db.memberCareStatus(m.id, j.jy, j.jm, j.jd);
-    const followReasons = [];
-    if (care.needs_absence_followup) followReasons.push('غیبت متوالی');
-    if (care.tuition_status === 'overdue' || care.tuition_status === 'due_soon') followReasons.push('شهریه');
+    const abs = db.consecutiveAbsences(m.id);
+    const needsFollow = abs >= 2 ? 'غیبت متوالی' : 'ندارد';
     lines.push(csvRow([
       m.full_name,
       m.username,
@@ -1060,9 +1310,8 @@ app.get('/api/export/members', (ctx) => {
       m.active ? 'فعال' : 'غیرفعال',
       avg,
       pending,
-      tuitionLabel[care.tuition_status] || care.tuition_status,
-      care.consecutive_absences,
-      followReasons.length ? followReasons.join(' + ') : 'ندارد'
+      abs,
+      needsFollow
     ]));
   }
   const csv = '\uFEFF' + lines.join('\r\n');
@@ -1072,32 +1321,7 @@ app.get('/api/export/members', (ctx) => {
 
 app.get('/api/export/tuition', (ctx) => {
   if (!needCoach(ctx)) return;
-  const j = todayJalali();
-  const year = parseYearParam(ctx.query.year, undefined);
-  if (year === null) return bad(ctx, 'سال شمسی معتبر نیست');
-  const statusLabel = { pending: 'در انتظار بررسی', approved: 'تایید شده', rejected: 'رد شده' };
-  const receipts = db.listTuitionReceipts({ year, limit: 500 });
-  const header = ['نام شاگرد', 'رشته', 'کمربند', 'سال', 'ماه', 'مبلغ (تومان)', '۴ رقم کارت', 'کد پیگیری', 'وضعیت', 'یادداشت شاگرد', 'پاسخ مربی', 'تاریخ ثبت'];
-  const lines = [csvRow(header)];
-  for (const r of receipts) {
-    lines.push(csvRow([
-      r.full_name,
-      r.discipline || '-',
-      r.belt || '-',
-      r.year,
-      JALALI_MONTHS[r.month - 1] || r.month,
-      r.amount_toman,
-      r.card_last4 || '-',
-      r.tracking_code,
-      statusLabel[r.status] || r.status,
-      r.note || '',
-      r.coach_note || '',
-      r.created_at
-    ]));
-  }
-  const csv = '\uFEFF' + lines.join('\r\n');
-  ctx.res.setHeader('Content-Disposition', `attachment; filename="tuition-receipts-${year || j.jy}.csv"`);
-  ctx.text(csv, 200, 'text/csv; charset=utf-8');
+  return bad(ctx, 'بخش شهریه فقط در اختیار مدیریت است', 403);
 });
 
 /* ------------------------------- اطلاع‌رسانی ------------------------------ */
@@ -1111,19 +1335,28 @@ app.post('/api/announcements', (ctx) => {
   const u = needCoach(ctx);
   if (!u) return;
   const b = ctx.body || {};
+  const disc = coachDisc(u);
   const title = sanitize(String(b.title || ''), 180);
   const body = sanitize(String(b.body || ''), 4000);
   if (!title) return bad(ctx, 'عنوان اطلاعیه الزامی است');
   if (!body) return bad(ctx, 'متن اطلاعیه الزامی است');
-  const targets = Array.isArray(b.member_ids) ? b.member_ids.map(parseId).filter(Boolean) : [];
+  let targets = Array.isArray(b.member_ids) ? b.member_ids.map(parseId).filter(Boolean) : [];
   if (!targets.length && !b.all_members) return bad(ctx, 'حداقل یک شاگرد را انتخاب کنید');
+  if (b.all_members && disc) {
+    targets = filterMembersForCoach(u, db.listMembers({ active: 1 })).map((m) => m.id);
+  } else if (!b.all_members) {
+    for (const uid of targets) {
+      const m = db.findById(uid);
+      if (m && !memberMatchesCoach(u, m)) return bad(ctx, `شاگرد در رشتهٔ ${disc} نیست`, 403);
+    }
+  }
   const a = db.createAnnouncement({
     author_id: u.id,
     title,
     body,
     category: b.category ? sanitize(String(b.category), 50) : 'عمومی',
     pinned: b.pinned ? 1 : 0,
-    targets: b.all_members ? [] : targets
+    targets: (b.all_members && !disc) ? [] : targets
   });
   db.logActivity(u.id, u.full_name, 'اطلاعیه منتشر کرد', a.title);
   ctx.json({ ok: true, announcement: a });
@@ -1168,7 +1401,13 @@ app.post('/api/messages', (ctx) => {
   if (!title) return bad(ctx, 'عنوان پیام الزامی است');
   const body = b.body ? sanitize(String(b.body), 1000) : null;
   let ids = Array.isArray(b.member_ids) ? b.member_ids.map(parseId).filter(Boolean) : [];
-  if (b.all_members) ids = db.listMembers({ active: 1 }).map((m) => m.id);
+  if (b.all_members) ids = filterMembersForCoach(u, db.listMembers({ active: 1 })).map((m) => m.id);
+  else {
+    for (const id of ids) {
+      const m = db.findById(id);
+      if (m && !memberMatchesCoach(u, m)) return bad(ctx, `شاگرد در رشتهٔ ${coachDisc(u)} نیست`, 403);
+    }
+  }
   if (!ids.length) return bad(ctx, 'گیرنده‌ای انتخاب نشده است');
   for (const id of ids) {
     db.pushNotification(id, { type: 'message', title, body });
@@ -1196,13 +1435,14 @@ app.post('/api/notifications/read', (ctx) => {
 app.get('/v1/members', (ctx) => {
   const u = coachOrApiKey(ctx);
   if (!u) return ctx.json({ ok: false, error: 'unauthorized' }, 401);
-  ctx.json({ ok: true, members: db.listMembers().map(m => db.publicUser(m)) });
+  ctx.json({ ok: true, members: filterMembersForCoach(u, db.listMembers()).map(m => db.publicUser(m)) });
 });
 
 app.get('/v1/plans', (ctx) => {
   const u = coachOrApiKey(ctx);
   if (!u) return ctx.json({ ok: false, error: 'unauthorized' }, 401);
-  ctx.json({ ok: true, plans: db.listPlans() });
+  const disc = coachDisc(u);
+  ctx.json({ ok: true, plans: db.listPlans().filter((p) => !disc || !p.sport || p.sport === disc || p.author_id === u.id) });
 });
 
 app.get('/v1/stats', (ctx) => {
@@ -1216,6 +1456,8 @@ app.get('/v1/progress/:userId', (ctx) => {
   if (!u) return ctx.json({ ok: false, error: 'unauthorized' }, 401);
   const uid = parseId(ctx.params.userId);
   if (!uid) return bad(ctx, 'شناسه شاگرد نامعتبر است');
+  const m = db.findById(uid);
+  if (!m || !memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
   const year = parseYearParam(ctx.query.year, todayJalali().jy);
   if (year === null) return bad(ctx, 'سال شمسی معتبر نیست');
   const prog = db.progressYear(uid, year);

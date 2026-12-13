@@ -38,7 +38,8 @@ async function freePort() {
     assert.equal((await cfg(coach)).site, 'coach');
     assert.equal((await cfg(gateway + '/coach')).site, 'coach');
     assert.equal((await cfg(coach + '/member')).site, 'member');
-    assert.equal((await cfg(coach)).peerSiteUrl, '/member/');
+    assert.equal((await cfg(coach)).peerSiteUrl, null);
+    assert.equal((await cfg(coach)).membersSiteUrl, null);
     assert.equal((await cfg(coach + '/member')).peerSiteUrl, '/');
     const canonical = await fetch(coach + '/member?from=test', { redirect: 'manual' });
     assert.equal(canonical.headers.get('location'), '/member/?from=test');
@@ -89,8 +90,8 @@ async function freePort() {
       assert.equal(await page.locator('.gdock-item[aria-current]').count(), 0);
       await page.locator('.sidebar [data-view="overview"]').click();
       assert.equal(await page.locator('.gdock-item[aria-current]').getAttribute('data-key'), 'overview');
-      const memberUrl = await page.locator('#membersSiteLink').getAttribute('href');
-      assert.equal(memberUrl, coach + '/member/');
+      assert.equal(await page.locator('#membersSiteLink').count(), 0);
+      const memberUrl = coach + '/member/';
       const member = await context.newPage(); member.on('pageerror', error => errors.push(error.message));
       const memberApis = [];
       member.on('request', request => { if (request.url().includes('/api/')) memberApis.push(new URL(request.url()).pathname); });
