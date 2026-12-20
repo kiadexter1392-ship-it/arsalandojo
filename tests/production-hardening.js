@@ -233,7 +233,8 @@ async function main() {
     const signedRes = await fetch(`${storageBase}/s/${encodeURIComponent(token)}`);
     assert.equal(signedRes.status, 200);
     assert.equal(signedRes.headers.get('cross-origin-resource-policy'), 'cross-origin');
-    assert.equal(signedRes.headers.get('access-control-allow-origin'), '*');
+    assert.equal(signedRes.headers.get('access-control-allow-origin'), null);
+    assert.equal(signedRes.headers.get('vary'), 'Origin');
     // Internal storage route keeps same-site CORP & requires auth
     const unauthInt = await fetch(`${storageBase}/internal/stats`);
     assert.equal(unauthInt.status, 401);

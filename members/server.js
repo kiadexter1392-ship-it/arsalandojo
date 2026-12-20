@@ -14,6 +14,8 @@ const storage = require('../shared/storage');
 const authSession = require('../shared/auth-session');
 const { seedIfEmpty } = require('../shared/seed');
 const { JALALI_MONTHS, todayJalali, formatJalali, faNum, enNum, pad2 } = require('../shared/jalali');
+const { isAccountLocked, recordFailedLogin, clearFailedLogins, logSecurityEvent } = require('../shared/security');
+const cache = require('../shared/cache');
 
 const { member: PORT, coach: COACH_PORT } = readPorts();
 const SITE = 'member';
@@ -171,86 +173,114 @@ app.get('/api/config', (ctx) => {
 /* --------------------------- اطلاعات پرداخت و شهریه --------------------------- */
 
 app.get('/api/payment', (ctx) => {
-  ctx.json({
-    ok: true,
-    cards: [
-      { number: '6219861938986279', holder: 'نوید احمدی', label: 'شماره کارت شهریه آقایان' },
-      { number: '6219861903417334', holder: 'خانم توکلی شانجانی', label: 'شماره کارت شهریه بانوان' }
-    ],
-    pricing: [
-      { discipline: 'کاراته جوانان و بزرگسالان', price: 'یک میلیون و نهصد هزار تومان', priceNum: 1900 },
-      { discipline: 'کاراته نونهالان', price: 'یک میلیون و هشتصد هزار تومان', priceNum: 1800 },
-      { discipline: 'کراسفیت کودک', price: 'یک میلیون و هشتصد هزار تومان', priceNum: 1800 },
-      { discipline: 'کراسفیت بزرگسالان و نوجوانان', price: 'یک میلیون و هشتصد هزار تومان', priceNum: 1800 },
-      { discipline: 'بوکس', price: 'یک میلیون و هشتصد هزار تومان', priceNum: 1800 },
-      { discipline: 'ژیمناستیک', price: 'یک میلیون و پانصد هزار تومان', priceNum: 1500 },
-      { discipline: 'موی تای بانوان', price: 'یک میلیون و پانصد هزار تومان', priceNum: 1500 }
-    ],
-    supportPhone: '+989016399804',
-    baleLink: 'https://ble.ir/ArsalanDojosportsacademy',
-    baleChannelId: '@ArsalanDojosportsacademy',
-    address: 'تهران، باغستان، خادم‌آباد، میدان خاتم‌النبیین، جنب فروشگاه ۷'
-  });
+  ctx.res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+  let payload = cache.get('public:payment');
+  if (!payload) {
+    payload = {
+      ok: true,
+      cards: [
+        { number: '6219861938986279', holder: 'نوید احمدی', label: 'شماره کارت شهریه آقایان' },
+        { number: '6219861903417334', holder: 'خانم توکلی شانجانی', label: 'شماره کارت شهریه بانوان' }
+      ],
+      pricing: [
+        { discipline: 'کاراته جوانان و بزرگسالان', price: 'یک میلیون و نهصد هزار تومان', priceNum: 1900 },
+        { discipline: 'کاراته نونهالان', price: 'یک میلیون و هشتصد هزار تومان', priceNum: 1800 },
+        { discipline: 'کراسفیت کودک', price: 'یک میلیون و هشتصد هزار تومان', priceNum: 1800 },
+        { discipline: 'کراسفیت بزرگسالان و نوجوانان', price: 'یک میلیون و هشتصد هزار تومان', priceNum: 1800 },
+        { discipline: 'بوکس', price: 'یک میلیون و هشتصد هزار تومان', priceNum: 1800 },
+        { discipline: 'ژیمناستیک', price: 'یک میلیون و پانصد هزار تومان', priceNum: 1500 },
+        { discipline: 'موی تای بانوان', price: 'یک میلیون و پانصد هزار تومان', priceNum: 1500 }
+      ],
+      supportPhone: '+989016399804',
+      baleLink: 'https://ble.ir/ArsalanDojosportsacademy',
+      baleChannelId: '@ArsalanDojosportsacademy',
+      address: 'تهران، باغستان، خادم‌آباد، میدان خاتم‌النبیین، جنب فروشگاه ۷'
+    };
+    cache.set('public:payment', payload, 300000);
+  }
+  ctx.json(payload);
 });
 
 /* --------------------------- ویترین افتخارات مربیان --------------------------- */
 
 app.get('/api/honours-showcase', (ctx) => {
-  const rows = db.all("SELECT id, data, created_at FROM academy_records WHERE kind = 'coaches' ORDER BY id DESC LIMIT 30");
-  const items = rows.map((r) => {
-    let data = {};
-    try { data = JSON.parse(r.data || '{}'); } catch { data = {}; }
-    const coach = data.coach_id ? db.findById(data.coach_id) : null;
-    return {
-      id: r.id,
-      title: data.title || 'افتخار مربی',
-      discipline: data.discipline || (coach && (coach.discipline || coach.style)) || 'عمومی',
-      bio: data.bio || '',
-      honours: data.honours || '',
-      video_url: data.video_url || '',
-      coach_name: coach ? coach.full_name : 'مربی آکادمی',
-      avatar_color: (coach && coach.avatar_color) || '#c9a462'
-    };
-  });
+  ctx.res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+  let items = cache.get('honours:showcase');
+  if (!items) {
+    const rows = db.all("SELECT id, data, created_at FROM academy_records WHERE kind = 'coaches' ORDER BY id DESC LIMIT 30");
+    const parsed = rows.map((r) => {
+      let data = {};
+      try { data = JSON.parse(r.data || '{}'); } catch { data = {}; }
+      return { id: r.id, data };
+    });
+    const coachIds = [...new Set(parsed.map((p) => Number(p.data.coach_id)).filter((id) => Number.isSafeInteger(id) && id > 0))];
+    const coachMap = new Map();
+    if (coachIds.length) {
+      const ph = coachIds.map(() => '?').join(',');
+      for (const c of db.all(`SELECT id, full_name, discipline, style, avatar_color FROM users WHERE id IN (${ph})`, ...coachIds)) {
+        coachMap.set(c.id, c);
+      }
+    }
+    items = parsed.map(({ id, data }) => {
+      const coach = data.coach_id ? coachMap.get(Number(data.coach_id)) || null : null;
+      return {
+        id,
+        title: data.title || 'افتخار مربی',
+        discipline: data.discipline || (coach && (coach.discipline || coach.style)) || 'عمومی',
+        bio: data.bio || '',
+        honours: data.honours || '',
+        video_url: data.video_url || '',
+        coach_name: coach ? coach.full_name : 'مربی آکادمی',
+        avatar_color: (coach && coach.avatar_color) || '#c9a462'
+      };
+    });
+    cache.set('honours:showcase', items, 30000);
+  }
   ctx.json({ ok: true, items });
 });
 
 /* --------------------------- سوالات متداول --------------------------- */
 
 app.get('/api/faq', (ctx) => {
-  ctx.json({
-    ok: true,
-    faqs: [
-      {
-        q: 'شهریه ماهانه چقدر است؟',
-        a: 'کاراته جوانان و بزرگسالان: یک میلیون و نهصد هزار تومان · کاراته نونهالان، کراسفیت کودک، کراسفیت بزرگسالان و نوجوانان و بوکس: یک میلیون و هشتصد هزار تومان · ژیمناستیک و موی تای بانوان: یک میلیون و پانصد هزار تومان.'
-      },
-      {
-        q: 'چطور می‌توانم شهریه را پرداخت کنم؟',
-        a: 'مبلغ شهریه را به شماره کارت ۶۲۱۹-۸۶۱۹-۳۸۹۸-۶۲۷۹ به نام نوید احمدی (آقایان) یا ۶۲۱۹-۸۶۱۹-۰۳۴۱-۷۳۳۴ به نام خانم توکلی شانجانی (بانوان) واریز کنید و رسید آن را از بخش «ارسال فیش واریزی» در پنل کاربری ثبت نمایید؛ در صورت نیاز با مدیریت یا کانال بله @ArsalanDojosportsacademy در ارتباط باشید.'
-      },
-      {
-        q: 'ساعت کلاس‌های باشگاه چگونه است؟',
-        a: 'روزها و ساعات فقط از برنامهٔ ثبت‌شده توسط مربی در بخش «زمان‌بندی کلاس‌ها» مشخص می‌شود. اگر برنامه‌ای ثبت نشده باشد، با باشگاه تماس بگیرید.'
-      },
-      {
-        q: 'آیا امکان شرکت در جلسه آزمایشی وجود دارد؟',
-        a: 'هماهنگی جلسه آزمایشی فقط با تأیید مدیر باشگاه انجام می‌شود.'
-      },
-      {
-        q: 'آیا امکان تغییر رشته وجود دارد؟',
-        a: 'بله، شما می‌توانید با هماهنگی مربی و اطلاع به مدیریت باشگاه، رشته ورزشی خود را تغییر دهید. برای اطلاع‌رسانی از طریق کانال بله @ArsalanDojosportsacademy نیز در دسترس هستیم.'
-      },
-      {
-        q: 'چگونه جدول پیشرفت من پر می‌شود؟',
-        a: 'جدول پیشرفت ماهانه توسط مربی و بر اساس عملکرد شما در تمرینات پر می‌شود. شاخص‌هایی مانند استقامت، قدرت، تکنیک، انضباط و انعطاف به همراه آیتم‌های تخصصی مربی هر ماه ارزیابی و نمره‌دهی می‌شوند.'
-      },
-      {
-        q: 'اگر تمرین را نتوانم به‌موقع انجام دهم چه کنم؟',
-        a: 'در صورت عدم امکان انجام تمرین در مهلت مقرر، می‌توانید از طریق یادداشت در پنل کاربری یا هماهنگی با مربی موضوع را اطلاع دهید تا مهلت تمدید یا برنامه جایگزین ارائه شود.'
-      }
-    ]
-  });
+  ctx.res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+  let payload = cache.get('public:faq');
+  if (!payload) {
+    payload = {
+      ok: true,
+      faqs: [
+        {
+          q: 'شهریه ماهانه چقدر است؟',
+          a: 'کاراته جوانان و بزرگسالان: یک میلیون و نهصد هزار تومان · کاراته نونهالان، کراسفیت کودک، کراسفیت بزرگسالان و نوجوانان و بوکس: یک میلیون و هشتصد هزار تومان · ژیمناستیک و موی تای بانوان: یک میلیون و پانصد هزار تومان.'
+        },
+        {
+          q: 'چطور می‌توانم شهریه را پرداخت کنم؟',
+          a: 'مبلغ شهریه را به شماره کارت ۶۲۱۹-۸۶۱۹-۳۸۹۸-۶۲۷۹ به نام نوید احمدی (آقایان) یا ۶۲۱۹-۸۶۱۹-۰۳۴۱-۷۳۳۴ به نام خانم توکلی شانجانی (بانوان) واریز کنید و رسید آن را از بخش «ارسال فیش واریزی» در پنل کاربری ثبت نمایید؛ در صورت نیاز با مدیریت یا کانال بله @ArsalanDojosportsacademy در ارتباط باشید.'
+        },
+        {
+          q: 'ساعت کلاس‌های باشگاه چگونه است؟',
+          a: 'روزها و ساعات فقط از برنامهٔ ثبت‌شده توسط مربی در بخش «زمان‌بندی کلاس‌ها» مشخص می‌شود. اگر برنامه‌ای ثبت نشده باشد، با باشگاه تماس بگیرید.'
+        },
+        {
+          q: 'آیا امکان شرکت در جلسه آزمایشی وجود دارد؟',
+          a: 'هماهنگی جلسه آزمایشی فقط با تأیید مدیر باشگاه انجام می‌شود.'
+        },
+        {
+          q: 'آیا امکان تغییر رشته وجود دارد؟',
+          a: 'بله، شما می‌توانید با هماهنگی مربی و اطلاع به مدیریت باشگاه، رشته ورزشی خود را تغییر دهید. برای اطلاع‌رسانی از طریق کانال بله @ArsalanDojosportsacademy نیز در دسترس هستیم.'
+        },
+        {
+          q: 'چگونه جدول پیشرفت من پر می‌شود؟',
+          a: 'جدول پیشرفت ماهانه توسط مربی و بر اساس عملکرد شما در تمرینات پر می‌شود. شاخص‌هایی مانند استقامت، قدرت، تکنیک، انضباط و انعطاف به همراه آیتم‌های تخصصی مربی هر ماه ارزیابی و نمره‌دهی می‌شوند.'
+        },
+        {
+          q: 'اگر تمرین را نتوانم به‌موقع انجام دهم چه کنم؟',
+          a: 'در صورت عدم امکان انجام تمرین در مهلت مقرر، می‌توانید از طریق یادداشت در پنل کاربری یا هماهنگی با مربی موضوع را اطلاع دهید تا مهلت تمدید یا برنامه جایگزین ارائه شود.'
+        }
+      ]
+    };
+    cache.set('public:faq', payload, 300000);
+  }
+  ctx.json(payload);
 });
 
 /* --------------------------- ثبت‌نام و ورود --------------------------- */
@@ -403,12 +433,22 @@ app.post('/register', (ctx) => {
 app.post('/login', (ctx) => {
   const ip = getClientIp(ctx.req);
   if (!rateLimit('login:' + ip, 10, 300000)) {
+    logSecurityEvent('rate_limited', { scope: 'member', ip, route: '/login', method: 'POST', status: 429 });
     ctx.redirect('/?error=' + encodeURIComponent('تعداد تلاش بیش از حد — لطفاً ۵ دقیقه صبر کنید'));
     return;
   }
   const b = ctx.body || {};
-  const u = db.findByUsername(b.username);
+  const uname = String(b.username || '').trim().toLowerCase();
+  const lock = isAccountLocked('member', uname);
+  if (lock.locked) {
+    logSecurityEvent('login_blocked_locked', { scope: 'member', username: uname, ip, route: '/login', status: 429 });
+    ctx.redirect('/?error=' + encodeURIComponent('این حساب موقتاً به دلیل تلاش ناموفق متعدد قفل شده است؛ لطفاً ۱۵ دقیقه بعد تلاش کنید'));
+    return;
+  }
+  const u = db.findByUsername(uname);
   if (!u || u.role !== 'member' || !db.verifyPassword(b.password, u.password_hash, u.password_salt)) {
+    recordFailedLogin('member', uname, { ip });
+    logSecurityEvent('login_failed', { scope: 'member', username: uname, ip, route: '/login', status: 401 });
     ctx.redirect('/?error=' + encodeURIComponent('نام کاربری یا رمز عبور اشتباه است'));
     return;
   }
@@ -416,26 +456,39 @@ app.post('/login', (ctx) => {
     ctx.redirect('/?error=' + encodeURIComponent('حساب شما غیرفعال است'));
     return;
   }
+  clearFailedLogins('member', uname);
   authSession.signIn(ctx, u.id, SITE, app.cookieName);
   u.last_seen_at = db.touchUserPresence(u.id, true);
   db.logActivity(u.id, u.full_name, 'وارد پنل کاربری شد', null);
+  logSecurityEvent('login_success', { scope: 'member', userId: u.id, ip, route: '/login', status: 302 });
   ctx.redirect('/panel');
 });
 
 app.post('/api/login', (ctx) => {
   const ip = getClientIp(ctx.req);
   if (!rateLimit('login-api:' + ip, 12, 300000)) {
+    logSecurityEvent('rate_limited', { scope: 'member', ip, route: '/api/login', method: 'POST', status: 429 });
     return bad(ctx, 'تعداد تلاش بیش از حد — لطفاً ۵ دقیقه صبر کنید', 429);
   }
   const { username, password } = ctx.body || {};
-  const u = db.findByUsername(username);
+  const uname = String(username || '').trim().toLowerCase();
+  const lock = isAccountLocked('member', uname);
+  if (lock.locked) {
+    logSecurityEvent('login_blocked_locked', { scope: 'member', username: uname, ip, route: '/api/login', status: 429 });
+    return bad(ctx, 'این حساب موقتاً به دلیل تلاش ناموفق متعدد قفل شده است؛ لطفاً ۱۵ دقیقه بعد تلاش کنید', 429);
+  }
+  const u = db.findByUsername(uname);
   if (!u || u.role !== 'member' || !db.verifyPassword(password, u.password_hash, u.password_salt)) {
+    recordFailedLogin('member', uname, { ip });
+    logSecurityEvent('login_failed', { scope: 'member', username: uname, ip, route: '/api/login', status: 401 });
     return bad(ctx, 'نام کاربری یا رمز عبور اشتباه است', 401);
   }
   if (!u.active) return bad(ctx, 'حساب کاربری شما غیرفعال است؛ با مربی تماس بگیرید', 403);
+  clearFailedLogins('member', uname);
   authSession.signIn(ctx, u.id, SITE, app.cookieName);
   u.last_seen_at = db.touchUserPresence(u.id, true);
   db.logActivity(u.id, u.full_name, 'وارد پنل کاربری شد', null);
+  logSecurityEvent('login_success', { scope: 'member', userId: u.id, ip, route: '/api/login', status: 200 });
   ctx.json({ ok: true, user: db.publicUser(u) });
 });
 

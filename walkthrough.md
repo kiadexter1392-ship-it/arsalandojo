@@ -1,7 +1,7 @@
 # Security Summary
 
-**Reviewed Files**: 40
-**Issues Resolved**: 24
+**Reviewed Files**: 48
+**Issues Resolved**: 31
 
 ### Issues Resolved
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
@@ -30,6 +30,13 @@
 | Attendance Calendar, Batch Atomicity & Filter Validation | `coach/server.js` | 677, 724, 902 | Attendance accepted impossible calendar dates (e.g. `2026-02-31`), lacked an entry array cap, committed partial batches on invalid mid-batch status, and `/api/tuition/receipts` & `/api/progress` accepted non-integer filters. | Medium | Fixed | Added real-calendar validation via `isValidIsoDate()`, capped batch attendance to 500 rows with pre-validation + `BEGIN IMMEDIATE` transaction rollback, and enforced integer `year`/`month` checks. |
 | Client Insurance Data-URI Guard | `coach/public/dashboard.js`, `members/public/panel.js` | 684, 1040 | Rendered `ins.file_data` directly into `href`/`src` attributes without verifying an allowed image/PDF base64 `data:` URI format. | Medium | Fixed | Restricted rendered `file_data` strictly to `/^data:(?:image\/(?:png|jpeg|jpg|webp)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i`. |
 | Android Export Traversal & HTTP Download Guard | `app/src/main/java/com/example/ui/screens/DojoPortalScreen.kt` | 1819, 1841 | Export filenames like `..` could escape the `exports/` cache subdirectory, and `downloadAndShareFile` attached WebView cookies without strictly validating `https://` and dojo host allowlisting across redirects. | High | Fixed | Added `trimStart('.')`, `canonicalPath` containment inside `cacheDir/exports/`, strict `https://` + `arsalan.up.railway.app` host/redirect checks, and 15 MB / 10 MB size caps. |
+| Missing Per-Account Brute-Force Lockout & Security Logging | `shared/security.js`, `shared/academy.js`, `coach/server.js`, `members/server.js` | 1, 659, 243, 403 | Login rate limiting tracked only client IP, allowing distributed password guessing against a single account with no structured security event trail. | High | Fixed | Added bounded per-account lockout (`isAccountLocked`, `recordFailedLogin`, `clearFailedLogins`; 8 attempts/15m on member/coach, 5 on admin) and masked structured `[SECURITY]` JSON event logs that never record passwords, tokens, or cookies. |
+| Wildcard CORS on Signed Private Storage | `storage/server.js` | 29, 49 | Signed media endpoint `/s/:token` emitted `Access-Control-Allow-Origin: *` for any origin instead of restricting cross-origin reads to trusted origins. | Medium | Fixed | Replaced wildcard CORS with `allowedMediaOrigins()` allowlist (`STORAGE_ALLOWED_ORIGINS`, `MEMBERS_SITE_URL`, `COACH_SITE_URL`) and `Vary: Origin`, while keeping `Cross-Origin-Resource-Policy: cross-origin` only on short-lived signed tokens and `same-site` on `/internal/*`. |
+| Unescaped Tooltip HTML & External Video URLs | `members/public/StackedBars.js`, `members/public/index.html` | 343, 427 | Tooltip labels/values in `StackedBars.js` were interpolated directly into `innerHTML`, and the landing honours showcase read the wrong response field (`d.honours` instead of `d.items`) without validating external video URLs. | Medium | Fixed | Added `escHtml()` escaping in `StackedBars.js`, fixed `loadHonoursShowcase()` to read `d.items` with matching schema fields, and validated `video_url` as `https://` without embedded credentials. |
+| Jalali Dashboard Aggregation Bugs | `shared/academy.js` | 415, 429 | `memberSeries` compared Gregorian `created_at` against Jalali `y-m`, and `monthAtt` compared the Persian month number to the Jalali year (`1405`), causing empty/incorrect monthly charts. | Medium | Fixed | Converted dates with `toJalali()` and matched both Jalali year and month consistently using indexed `Map` grouping. |
+| Unbounded Caches, N+1 Queries & Missing Indexes | `shared/db.js`, `shared/server.js`, `shared/academy.js`, `members/server.js` | 399, 467, 938, 1269 | Presence cache, rate buckets, and static cache lacked upper caps; announcements/plans/club matrix/person detail ran N+1 queries; query limits lacked upper bounds. | Medium | Fixed | Added 6 composite SQLite indexes, bounded `_presenceTouchCache` (5000), `_rateBuckets` (10000), and `_staticCache` (150), batched all listed queries, clamped `limit` values, and added bounded TTL caching (`shared/cache.js`) with invalidation. |
+| External Font CDN Dependency & WebP Stream Mismatch | `shared/server.js`, `members/public/*.html`, `coach/public/*.html` | 237, 330 | Pages loaded Vazirmatn from `cdn.jsdelivr.net` (blocked by tightened CSP), and WebP content negotiation initially streamed `filePath` (PNG) with the `.webp` `Content-Length`. | High | Fixed | Migrated all 4 pages to self-hosted preloaded Vazirmatn (`/ui/fonts/vazirmatn.css`), dropped `cdn.jsdelivr.net`/`fonts.googleapis.com` from CSP, and fixed `sendFile` to stream `effectivePath` with matching `Content-Length`. |
+| Encrypted Backup & Optional HTTPS Redirect | `shared/crypto-box.js`, `scripts/backup-encrypted.js`, `shared/server.js` | 1, 1, 170 | Operators had no built-in AES-256-GCM encrypted SQLite snapshot utility or env-driven HTTP-to-HTTPS redirect option. | Medium | Fixed | Added `shared/crypto-box.js` and `scripts/backup-encrypted.js` (`VACUUM INTO` + AES-256-GCM, `0o600`, temp cleanup) driven solely by `ARSLAN_ENCRYPTION_KEY`, plus optional `FORCE_HTTPS=1` 301 redirect and `X-DNS-Prefetch-Control`/`X-Permitted-Cross-Domain-Policies` headers. |
 
 ### Safeguards Verified
 | Area | File | How It's Protected |
@@ -39,7 +46,8 @@
 | Isolated File Storage & Upload Hardening | `shared/storage.js`, `storage/server.js`, `members/server.js` | Uploads enforce strict MIME + magic-byte + binary structure checks, strip PNG/JPEG/WebP metadata and trailing bytes, reject active PDFs, lock sanitized display filenames to verified extensions, write under randomized 16-byte hex names outside `public/` (`0o700`/`0o600`), and serve only with `nosniff`, `CSP: default-src 'none'; sandbox`, and expiring HMAC tokens. |
 | CSV Formula Neutralization | `coach/server.js`, `shared/public/ui/academy.js` | Spreadsheet exports neutralize leading `=`, `+`, `-`, and `@` (including after whitespace/BOM) across all CSV endpoints. |
 | Concurrency & Atomicity Controls | `shared/db.js`, `shared/academy.js`, `coach/server.js` | Single-use impersonation tokens consume atomically (`DELETE ... RETURNING`), product orders decrement stock atomically inside transactions (`stock >= qty`), and batch attendance commits/rolls back inside `BEGIN IMMEDIATE`. |
-| Environment Secrets | `coach/server.js`, `.env.example`, `start.js` | API keys and proxy/storage secrets are read exclusively from `process.env` with safe fallback states and zero hardcoded credentials. |
+| Environment Secrets | `coach/server.js`, `.env.example`, `start.js`, `shared/crypto-box.js` | API keys, encryption keys, and proxy/storage secrets are read exclusively from `process.env` with safe fallback states and zero hardcoded credentials. |
+| Compression, Self-Hosted Fonts & WebP Delivery | `shared/server.js`, `members/public/*.html`, `coach/public/*.html` | Brotli (`br`) with Gzip fallback, transparent WebP negotiation (`Vary: Accept-Encoding, Accept`), preloaded self-hosted Vazirmatn fonts with 1-year `immutable` caching, and zero external font CDN origins in CSP. |
 
 ## PoC Verification
 
@@ -259,3 +267,29 @@ Replaced plain-object indexing with `Object.hasOwn` in `academy.js` and `server.
 
 #### Conclusion
 **Fix Verified** - Exported files cannot escape the Android cache sandbox, downloads never leak WebView cookies over `http://` or external hosts, and client UI rejects unsafe insurance URIs.
+
+---
+
+### Account Lockout, Brotli/WebP Negotiation, Encrypted Backup & Jalali Chart Fixes
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Brute-Force Protection / Response Framing / Data Accuracy / Backup Encryption |
+| Impact | High |
+| Affected File | `shared/security.js`, `shared/server.js:327-336`, `shared/academy.js:415-445`, `scripts/backup-encrypted.js`, `storage/server.js:49-61` |
+| Test Scenario | 8 failed logins from varying IPs, `Accept: image/webp` on `/ui/icons/club-logo.png`, `Accept-Encoding: br` on JSON API, `FORCE_HTTPS=1` with `x-forwarded-proto: http`, AES-256-GCM backup round-trip, and `GET /admin/api/dashboard` with current-month attendance |
+
+#### How It Was Fixed
+Added per-account lockout and masked security logs across admin/coach/member logins, fixed `sendFile` to stream `effectivePath` for negotiated WebP assets, restricted storage CORS to configured origins, converted `dashboardData` series to `toJalali()`, and added `scripts/backup-encrypted.js` using `VACUUM INTO` + AES-256-GCM.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | 8 failed login attempts against one username from different IPs trigger `recordFailedLogin()`. | Account locks for 15 minutes (`isAccountLocked().locked === true`); clears on valid login. |
+| 2 | `GET /ui/icons/club-logo.png` with `Accept: image/webp` returns `Content-Type: image/webp`, `Vary: Accept-Encoding, Accept`, and matching `Content-Length === body.length` (`< 30 KB`). | **Handled Safely** |
+| 3 | `GET /api/big` with `Accept-Encoding: br` returns `Content-Encoding: br`, `X-DNS-Prefetch-Control: off`, `X-Permitted-Cross-Domain-Policies: none`, and CSP without `jsdelivr`/`fonts.googleapis`. | **Handled Safely** |
+| 4 | `scripts/backup-encrypted.js` writes a single `.db.enc` file that decrypts via `shared/crypto-box.js` to a valid `SQLite format 3` header; temporary plaintext snapshot is deleted in `finally`. | **Handled Safely** |
+| 5 | `GET /admin/api/dashboard` with a current-month member and attendance record reports `1` in both `memberSeries` and current Jalali `chart.months`. | **Handled Safely** |
+
+#### Conclusion
+**Fix Verified** - All 16 pure-Node test suites (`api-coalescing`, `wellness`, `account-provisioning`, `coach-invites`, `persistent-login`, `port-routing`, `production-hardening`, `google-auth`, `member-details`, `auth-grid-and-otp`, `academy-migration`, `dojo-care-features`, `security-storage-performance`, `pentest-exhaustive`, `academy`, `requirements-26`) and the audit smoke checks passed.

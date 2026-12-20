@@ -340,12 +340,20 @@
         var top2 = cur.vals.map(function(v, k) { return { v: v, k: k }; })
           .sort(function(a, b) { return b.v - a.v; }).slice(0, 2);
 
+        function escHtml(v) {
+          return String(v == null ? '' : v)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+        }
         tip.innerHTML =
-          '<div class="stb-tip-head"><span>' + cur.label + '</span><b>' + fmt(sum(cur.vals)) + '</b></div>' +
+          '<div class="stb-tip-head"><span>' + escHtml(cur.label) + '</span><b>' + escHtml(fmt(sum(cur.vals))) + '</b></div>' +
           top2.map(function(item) {
-            return '<div class="stb-tip-row"><i style="--c:var(--stb-c' + (item.k + 1) + ')"></i><span>' + CATS[item.k] + '</span><b>' + fmt(item.v) + '</b></div>';
+            return '<div class="stb-tip-row"><i style="--c:var(--stb-c' + (item.k + 1) + ')"></i><span>' + escHtml(CATS[item.k]) + '</span><b>' + escHtml(fmt(item.v)) + '</b></div>';
           }).join('') +
-          '<div class="stb-tip-row" data-esc=""><i></i><span>جلسات</span><b>' + (cur.esc == null ? 'ثبت نشده' : cur.esc) + '</b></div>';
+          '<div class="stb-tip-row" data-esc=""><i></i><span>جلسات</span><b>' + (cur.esc == null ? 'ثبت نشده' : escHtml(cur.esc)) + '</b></div>';
         tip.style.opacity = '1';
 
       } else {

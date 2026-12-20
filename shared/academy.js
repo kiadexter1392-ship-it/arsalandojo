@@ -5,8 +5,10 @@ const crypto = require('node:crypto');
 const db = require('./db');
 const authSession = require('./auth-session');
 const schema = require('./academy-schema');
-const { todayJalali, enNum, parseAnyToIso, formatJalaliShort, formatJalaliDateTime, JALALI_MONTHS, faNum } = require('./jalali');
+const { todayJalali, toJalali, enNum, parseAnyToIso, formatJalaliShort, formatJalaliDateTime, JALALI_MONTHS, faNum } = require('./jalali');
 const { rateLimit, sanitize, getClientIp, parseId, isValidHostHeader } = require('./server');
+const { isAccountLocked, recordFailedLogin, clearFailedLogins, logSecurityEvent } = require('./security');
+const cache = require('./cache');
 const SPORTS = ['کاراته','کراسفیت','بوکس','ژیمناستیک','موی تای'];
 // Administrative operations never appear in student/coach services, even read-only.
 const ADMIN_ONLY = new Set(['attendance','meetings','discounts']);
@@ -354,6 +356,7 @@ function save(kind, raw, actor, role, id) {
     if (userId) people.add(userId);
     for (const user of people) db.run('INSERT INTO academy_record_people VALUES (?,?)', id, user);
     db.run('INSERT INTO academy_audit(actor_id,action,record_id,kind,created_at) VALUES (?,?,?,?,?)',actor.id,old ? 'update' : 'create',id,kind,ts);
+    if (kind === 'coaches') cache.clearByPrefix('honours:');
     return { id, data };
   });
 }
@@ -388,7 +391,8 @@ function dashboardData(actor, role) {
   const j = todayJalali();
   const todayIso = new Date().toISOString().slice(0, 10);
   const users = db.all(`SELECT * FROM users WHERE verified=1 AND active=1 AND id NOT IN (SELECT user_id FROM academy_admins)`);
-  const nameOf = id => db.findById(id)?.full_name || 'ثبت نشده';
+  const userNames = new Map(users.map(u => [u.id, u.full_name]));
+  const nameOf = id => userNames.get(id) || db.findById(id)?.full_name || 'ثبت نشده';
   const allClasses = records('classes');
   const progress = verifiedProgress();
   const months = lastMonths(6);
@@ -412,7 +416,17 @@ function dashboardData(actor, role) {
     const lastWeek = inRange(att, lastWeekStart, addDays(thisWeekStart, -1));
     const daySeries = [];
     for (let i = 5; i >= 0; i--) daySeries.push(present(att.filter(r => r.event_date === addDays(todayIso, -i))));
-    const memberSeries = months.map(([y, m]) => members.filter(u => u.created_at && u.created_at.slice(0, 7) <= `${y}-${String(m).padStart(2, '0')}`).length);
+    const memberCreatedYm = members.map(u => {
+      if (!u.created_at) return null;
+      const d = new Date(u.created_at);
+      if (Number.isNaN(d.getTime())) return null;
+      const dj = toJalali(d);
+      return dj.jy * 12 + dj.jm;
+    }).filter(v => v !== null);
+    const memberSeries = months.map(([y, m]) => {
+      const target = y * 12 + m;
+      return memberCreatedYm.filter(ym => ym <= target).length;
+    });
     const scoreSeries = months.map(([y, m]) => average(progress.filter(r => r.year === y && r.month === m).map(r => r.overall)));
     data.metrics = [
       metric('members', 'شاگردان فعال', members.length, memberSeries, null),
@@ -426,10 +440,18 @@ function dashboardData(actor, role) {
       const rows = inRange(att, from, addDays(from, 6));
       weeks.push({ label: fmtDay(from), present: present(rows), absent: rows.filter(r => r.status === 'غایب').length, excused: rows.filter(r => r.status === 'موجه').length });
     }
-    const monthAtt = months.map(([y, m]) => {
-      const rows = att.filter(r => { const d = new Date(r.event_date + 'T12:00:00Z'); return Number(new Intl.DateTimeFormat('en-US-u-ca-persian', { year: 'numeric', month: 'numeric', timeZone: 'UTC' }).format(d).split('/')[0]) === y; });
-      return rows;
-    });
+    const attByJalaliYm = new Map();
+    for (const r of att) {
+      if (!r.event_date) continue;
+      const d = new Date(String(r.event_date).slice(0, 10) + 'T12:00:00Z');
+      if (Number.isNaN(d.getTime())) continue;
+      const dj = toJalali(d);
+      const k = `${dj.jy}-${dj.jm}`;
+      let list = attByJalaliYm.get(k);
+      if (!list) { list = []; attByJalaliYm.set(k, list); }
+      list.push(r);
+    }
+    const monthAtt = months.map(([y, m]) => attByJalaliYm.get(`${y}-${m}`) || []);
     data.chart = {
       title: 'حضور هفتگی', kind: 'attendance', weeks,
       months: months.map(([y, m], i) => ({ label: MONTH_NAMES[m - 1], present: present(monthAtt[i]), absent: monthAtt[i].filter(r => r.status === 'غایب').length, excused: monthAtt[i].filter(r => r.status === 'موجه').length })),
@@ -569,9 +591,14 @@ function personDetail(actor, role, id) {
     if (!sameDisc) fail('دسترسی مجاز نیست', 403);
   }
   const j = todayJalali();
-  const months = lastMonths(6).map(([y, m]) => {
-    const row = db.progressRow(id, y, m);
-    return { label: MONTH_NAMES[m - 1], value: row && row.verified ? db.computeOverall(row) : null };
+  const periodList = lastMonths(6);
+  const yearsNeeded = [...new Set([...periodList.map(([y]) => y), j.jy])];
+  const yearPh = yearsNeeded.map(() => '?').join(',');
+  const progRows = db.all(`SELECT * FROM progress WHERE verified=1 AND user_id=? AND year IN (${yearPh})`, id, ...yearsNeeded);
+  const progMap = new Map(progRows.map(r => [`${r.year}-${r.month}`, r]));
+  const months = periodList.map(([y, m]) => {
+    const row = progMap.get(`${y}-${m}`);
+    return { label: MONTH_NAMES[m - 1], value: row ? db.computeOverall(row) : null };
   });
   const info = [
     ['رشته', u.discipline], ['جنسیت', u.gender], ['تاریخ تولد', fmtDateJalali(u.birth_date)], ['سن', u.age],
@@ -581,8 +608,8 @@ function personDetail(actor, role, id) {
   ].filter(([, v]) => v !== null && v !== undefined && v !== '');
   const detail = { id: u.id, name: u.full_name, role: u.role, discipline: u.discipline || 'ثبت نشده', months, info };
   // Skills tab: the member's current-month score components, or the coach's classes.
-  const currentRow = db.progressRow(id, j.jy, j.jm);
-  detail.components = currentRow && currentRow.verified ? [
+  const currentRow = progMap.get(`${j.jy}-${j.jm}`);
+  detail.components = currentRow ? [
     ['استقامت', currentRow.endurance], ['قدرت', currentRow.strength], ['تکنیک', currentRow.technique],
     ['انعطاف', currentRow.flexibility], ['انضباط', currentRow.discipline],
   ].filter(([, v]) => v !== null && v !== undefined) : [];
@@ -658,10 +685,26 @@ function mount(app, options) {
   if (admin) {
     app.post(base+'/login', ctx => {
       mutating(ctx);
-      if (!rateLimit('academy-admin:' + getClientIp(ctx.req), 5, 300000)) fail('تعداد تلاش زیاد است؛ بعداً تلاش کنید', 429);
-      const user = db.findByUsername(String(ctx.body.username || '').trim());
-      if (!user || !user.active || !db.get('SELECT user_id FROM academy_admins WHERE user_id=?',user.id) || !db.verifyPassword(ctx.body.password,user.password_hash,user.password_salt)) fail('نام کاربری یا رمز مدیر صحیح نیست',401);
+      const ip = getClientIp(ctx.req);
+      if (!rateLimit('academy-admin:' + ip, 5, 300000)) {
+        logSecurityEvent('rate_limited', { scope: 'admin', ip, route: base + '/login', method: 'POST', status: 429 });
+        fail('تعداد تلاش زیاد است؛ بعداً تلاش کنید', 429);
+      }
+      const uname = String((ctx.body && ctx.body.username) || '').trim().toLowerCase();
+      const lock = isAccountLocked('admin', uname);
+      if (lock.locked) {
+        logSecurityEvent('login_blocked_locked', { scope: 'admin', username: uname, ip, route: base + '/login', status: 429 });
+        fail('این حساب موقتاً به دلیل تلاش ناموفق متعدد قفل شده است؛ لطفاً ۱۵ دقیقه بعد تلاش کنید', 429);
+      }
+      const user = db.findByUsername(uname);
+      if (!user || !user.active || !db.get('SELECT user_id FROM academy_admins WHERE user_id=?',user.id) || !db.verifyPassword(ctx.body && ctx.body.password,user.password_hash,user.password_salt)) {
+        recordFailedLogin('admin', uname, { ip, maxAttempts: 5 });
+        logSecurityEvent('login_failed', { scope: 'admin', username: uname, ip, route: base + '/login', status: 401 });
+        fail('نام کاربری یا رمز مدیر صحیح نیست',401);
+      }
+      clearFailedLogins('admin', uname);
       authSession.signIn(ctx, user.id, 'admin', ADMIN_COOKIE);
+      logSecurityEvent('login_success', { scope: 'admin', userId: user.id, ip, route: base + '/login', status: 200 });
       ctx.json({ok:true});
     });
     app.post(base+'/logout', ctx => { mutating(ctx); authSession.signOut(ctx, ADMIN_COOKIE, 'admin'); ctx.json({ok:true}); });
@@ -714,6 +757,7 @@ function mount(app, options) {
     if (kind==='invoices' && r.data.status==='تأیید دستی') fail('حذف سابقهٔ پرداخت مجاز نیست',409);
     if (db.get('SELECT record_id FROM academy_links WHERE target_id=?',r.id)) fail('این رکورد در بخش دیگری استفاده شده است',409);
     transaction(() => { db.run('DELETE FROM academy_records WHERE id=?',r.id); db.run('INSERT INTO academy_audit(actor_id,action,record_id,kind,created_at) VALUES (?,?,?,?,?)',u.id,'delete',r.id,kind,db.now()); });
+    if (kind === 'coaches') cache.clearByPrefix('honours:');
     ctx.json({ok:true});
   });
   app.get(base+'/leaderboard',ctx => {
@@ -788,17 +832,25 @@ function mount(app, options) {
     app.get(base+'/attendance-reports',ctx=>{
       auth(ctx);
       const classById = new Map(records('classes').map(c => [c.id, c.data]));
-      const memberById = new Map(db.all('SELECT id, full_name FROM users').map(u => [u.id, u.full_name]));
-      const rows = db.listAttendanceSubmissions({
+      const rawSubs = db.listAttendanceSubmissions({
         coach_id: ctx.query.coach_id ? parseId(ctx.query.coach_id) : undefined,
         discipline: ctx.query.discipline ? String(ctx.query.discipline).trim() : undefined,
         limit: 150
-      }).map(s => ({
+      });
+      const memberIds = [...new Set(rawSubs.flatMap(s => (s.entries || []).map(e => Number(e.user_id))).filter(id => Number.isSafeInteger(id) && id > 0))];
+      const memberById = new Map();
+      if (memberIds.length) {
+        const ph = memberIds.map(() => '?').join(',');
+        for (const u of db.all(`SELECT id, full_name FROM users WHERE id IN (${ph})`, ...memberIds)) {
+          memberById.set(u.id, u.full_name);
+        }
+      }
+      const rows = rawSubs.map(s => ({
         ...s,
         class_title: s.class_id ? (classById.get(s.class_id)?.title || null) : null,
         session_date_jalali: fmtDateJalali(s.session_date),
         created_at_jalali: formatJalaliDateTime(s.created_at),
-        entries: (s.entries || []).map(e => ({ ...e, full_name: memberById.get(e.user_id) || 'شاگرد' }))
+        entries: (s.entries || []).map(e => ({ ...e, full_name: memberById.get(Number(e.user_id)) || 'شاگرد' }))
       }));
       ctx.json({ok:true,reports:rows});
     });

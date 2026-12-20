@@ -14,9 +14,9 @@
   <link rel="icon" type="image/png" href="/ui/icons/club-logo.png">
   <link rel="apple-touch-icon" href="/ui/icons/club-logo.png">
   <link rel="manifest" href="/manifest.json">
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/Vazirmatn-font-face.css">
+  <link rel="preload" href="/ui/fonts/vazirmatn-arabic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/ui/fonts/vazirmatn.css">
   <link rel="stylesheet" href="/ui/style.css?v=purple-6">
-  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -24,7 +24,7 @@
 <!-- NAV -->
 <nav class="nav">
   <div class="nav-brand">
-    <img class="nav-club-logo" src="/ui/icons/club-logo.png" alt="لوگوی باشگاه ارسلان دوجو" width="40" height="40">
+    <img class="nav-club-logo" src="/ui/icons/club-logo.png" alt="لوگوی باشگاه ارسلان دوجو" width="40" height="40" decoding="async" fetchpriority="high">
     <span class="nav-brand-name">ARSLAN DOJO</span>
   </div>
   <div class="nav-links" id="navLinks">
@@ -226,7 +226,7 @@
 <footer class="footer">
   <div class="footer-inner">
     <div class="footer-brand">
-      <img class="footer-club-logo" src="/ui/icons/club-logo.png" alt="لوگوی باشگاه ارسلان دوجو" width="34" height="34">
+      <img class="footer-club-logo" src="/ui/icons/club-logo.png" alt="لوگوی باشگاه ارسلان دوجو" width="34" height="34" loading="lazy" decoding="async">
       <div>
         <strong>ARSLAN DOJO</strong>
         <span>باشگاه رزمی ارسلان دوجو</span>
@@ -425,18 +425,26 @@
     if (btnRight && strip) btnRight.addEventListener('click', function() { strip.scrollBy({ left: 320, behavior: 'smooth' }); });
     if (!strip || !window.UI) return;
     fetch(UI.PATH_PREFIX + '/api/honours-showcase').then(function(r) { return r.json(); }).then(function(d) {
-      var list = (d && Array.isArray(d.honours)) ? d.honours : [];
+      var list = (d && Array.isArray(d.items)) ? d.items : ((d && Array.isArray(d.honours)) ? d.honours : []);
       if (!list.length) {
         strip.innerHTML = '<div class="honors-card"><div class="honors-card-title">ویترین افتخارات مربیان</div><div class="honors-card-meta">مربیان و مدیریت باشگاه پس از ثبت افتخارات در این بخش نمایش داده می‌شوند.</div></div>';
         return;
       }
+      function safeHttpsUrl(raw) {
+        try {
+          var u = new URL(String(raw || ''));
+          return (u.protocol === 'https:' && !u.username && !u.password) ? u.href : '';
+        } catch (_) { return ''; }
+      }
       strip.innerHTML = list.map(function(h) {
+        var safeVideo = safeHttpsUrl(h.video_url);
+        var noteText = h.honours || h.bio || h.note || '';
         return '<article class="honors-card">' +
-          (h.photo ? '<img class="honors-card-photo" src="' + UI.esc(h.photo) + '" alt="' + UI.esc(h.title) + '">' : '') +
-          '<span class="honors-card-badge">' + UI.esc(h.medal || h.discipline || 'افتخار باشگاه') + '</span>' +
-          '<div class="honors-card-title">' + UI.esc(h.title || '') + '</div>' +
+          '<span class="honors-card-badge">' + UI.esc(h.discipline || h.medal || 'افتخار باشگاه') + '</span>' +
+          '<div class="honors-card-title">' + UI.esc(h.title || 'افتخار مربی') + '</div>' +
           '<div class="honors-card-meta">' + UI.esc(h.coach_name || 'مربی باشگاه') + (h.year ? ' · سال ' + UI.fa(h.year) : '') + '</div>' +
-          (h.note ? '<div class="honors-card-note">' + UI.esc(h.note) + '</div>' : '') +
+          (noteText ? '<div class="honors-card-note">' + UI.esc(noteText) + '</div>' : '') +
+          (safeVideo ? '<a class="btn btn-ghost" style="margin-top:10px;display:inline-flex;font-size:12px;padding:6px 12px" href="' + UI.esc(safeVideo) + '" target="_blank" rel="noopener noreferrer">مشاهده ویدیو</a>' : '') +
         '</article>';
       }).join('');
     }).catch(function() {

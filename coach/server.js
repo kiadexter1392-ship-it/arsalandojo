@@ -13,6 +13,7 @@ const authSession = require('../shared/auth-session');
 const { seedIfEmpty } = require('../shared/seed');
 const academy = require('../shared/academy');
 const { JALALI_MONTHS, todayJalali, formatJalali, formatJalaliShort, parseAnyToIso, faNum, enNum } = require('../shared/jalali');
+const { isAccountLocked, recordFailedLogin, clearFailedLogins, logSecurityEvent } = require('../shared/security');
 
 function todayISODate() {
   return new Date().toISOString().slice(0, 10);
@@ -243,28 +244,49 @@ app.get('/api/config', (ctx) => {
 app.post('/api/login', (ctx) => {
   const ip = getClientIp(ctx.req);
   if (!rateLimit('coach-login:' + ip, 10, 300000)) {
+    logSecurityEvent('rate_limited', { scope: 'coach', ip, route: '/api/login', method: 'POST', status: 429 });
     return bad(ctx, 'تعداد تلاش بیش از حد — لطفاً ۵ دقیقه صبر کنید', 429);
   }
   const { username, password } = ctx.body || {};
-  const user = db.findByUsername(username);
+  const uname = String(username || '').trim().toLowerCase();
+  const lock = isAccountLocked('coach', uname);
+  if (lock.locked) {
+    logSecurityEvent('login_blocked_locked', { scope: 'coach', username: uname, ip, route: '/api/login', status: 429 });
+    return bad(ctx, 'این حساب موقتاً به دلیل تلاش ناموفق متعدد قفل شده است؛ لطفاً ۱۵ دقیقه بعد تلاش کنید', 429);
+  }
+  const user = db.findByUsername(uname);
   if (!user || user.role !== 'coach' || db.get('SELECT user_id FROM academy_admins WHERE user_id=?', user.id) || !db.verifyPassword(password, user.password_hash, user.password_salt)) {
+    recordFailedLogin('coach', uname, { ip });
+    logSecurityEvent('login_failed', { scope: 'coach', username: uname, ip, route: '/api/login', status: 401 });
     return bad(ctx, 'نام کاربری یا رمز عبور اشتباه است', 401);
   }
   if (!user.active) return bad(ctx, 'این حساب غیرفعال شده است', 403);
+  clearFailedLogins('coach', uname);
   authSession.signIn(ctx, user.id, SITE, app.cookieName);
   db.logActivity(user.id, user.full_name, 'وارد پنل مربی شد', null);
+  logSecurityEvent('login_success', { scope: 'coach', userId: user.id, ip, route: '/api/login', status: 200 });
   ctx.json({ ok: true, user: db.publicUser(user) });
 });
 
 app.post('/login', (ctx) => {
   const ip = getClientIp(ctx.req);
   if (!rateLimit('coach-login:' + ip, 10, 300000)) {
+    logSecurityEvent('rate_limited', { scope: 'coach', ip, route: '/login', method: 'POST', status: 429 });
     ctx.redirect('/?error=' + encodeURIComponent('تعداد تلاش بیش از حد — لطفاً ۵ دقیقه صبر کنید'));
     return;
   }
   const b = ctx.body || {};
-  const user = db.findByUsername(b.username);
+  const uname = String(b.username || '').trim().toLowerCase();
+  const lock = isAccountLocked('coach', uname);
+  if (lock.locked) {
+    logSecurityEvent('login_blocked_locked', { scope: 'coach', username: uname, ip, route: '/login', status: 429 });
+    ctx.redirect('/?error=' + encodeURIComponent('این حساب موقتاً به دلیل تلاش ناموفق متعدد قفل شده است؛ لطفاً ۱۵ دقیقه بعد تلاش کنید'));
+    return;
+  }
+  const user = db.findByUsername(uname);
   if (!user || user.role !== 'coach' || db.get('SELECT user_id FROM academy_admins WHERE user_id=?', user.id) || !db.verifyPassword(b.password, user.password_hash, user.password_salt)) {
+    recordFailedLogin('coach', uname, { ip });
+    logSecurityEvent('login_failed', { scope: 'coach', username: uname, ip, route: '/login', status: 401 });
     ctx.redirect('/?error=' + encodeURIComponent('نام کاربری یا رمز عبور اشتباه است'));
     return;
   }
@@ -272,8 +294,10 @@ app.post('/login', (ctx) => {
     ctx.redirect('/?error=' + encodeURIComponent('این حساب غیرفعال شده است'));
     return;
   }
+  clearFailedLogins('coach', uname);
   authSession.signIn(ctx, user.id, SITE, app.cookieName);
   db.logActivity(user.id, user.full_name, 'وارد پنل مربی شد', null);
+  logSecurityEvent('login_success', { scope: 'coach', userId: user.id, ip, route: '/login', status: 302 });
   ctx.redirect('/dashboard');
 });
 

@@ -11,6 +11,7 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { URL } = require('node:url');
 const storage = require('./storage');
+const { logSecurityEvent } = require('./security');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -23,15 +24,18 @@ const MIME = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.avif': 'image/avif',
   '.gif': 'image/gif',
   '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
   '.csv': 'text/csv; charset=utf-8'
 };
 
 const COMPRESSIBLE_EXTS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.svg', '.txt', '.csv']);
-const LONG_CACHE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg', '.ico', '.woff2']);
+const LONG_CACHE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.avif', '.gif', '.svg', '.ico', '.woff', '.woff2']);
+const WEBP_CANDIDATE_EXTS = new Set(['.jpg', '.jpeg', '.png']);
 
 function parseCookies(req) {
   const raw = req.headers.cookie;
@@ -158,9 +162,11 @@ function buildSecurityHeaders() {
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'SAMEORIGIN',
     'X-XSS-Protection': '0',
+    'X-DNS-Prefetch-Control': 'off',
+    'X-Permitted-Cross-Domain-Policies': 'none',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
-    'Content-Security-Policy': `default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' data: blob: https:${storageSrc}; frame-src 'self' https://accounts.google.com/gsi/; connect-src 'self' https://accounts.google.com/gsi/${storageSrc}; object-src 'none'; base-uri 'self'; form-action 'self';`,
+    'Content-Security-Policy': `default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; font-src 'self'; img-src 'self' data: blob: https:${storageSrc}; frame-src 'self' https://accounts.google.com/gsi/; connect-src 'self' https://accounts.google.com/gsi/${storageSrc}; object-src 'none'; base-uri 'self'; form-action 'self';`,
     'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
     'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
     'Cross-Origin-Resource-Policy': 'same-site'
@@ -169,43 +175,87 @@ function buildSecurityHeaders() {
 
 const SECURITY_HEADERS = buildSecurityHeaders();
 
+function acceptsBrotli(req) {
+  return /\bbr\b/i.test(String(req && req.headers && req.headers['accept-encoding'] || ''));
+}
+
 function acceptsGzip(req) {
-  return String(req && req.headers && req.headers['accept-encoding'] || '').toLowerCase().includes('gzip');
+  return /\bgzip\b/i.test(String(req && req.headers && req.headers['accept-encoding'] || ''));
+}
+
+function acceptsWebp(req) {
+  return /\bimage\/webp\b/i.test(String(req && req.headers && req.headers.accept || ''));
 }
 
 function writeBufferCompressed(req, res, status, headers, buf, isHead = false) {
   const finalHeaders = { ...headers, ...SECURITY_HEADERS };
-  if (buf.length >= 1024 && acceptsGzip(req)) {
-    zlib.gzip(buf, { level: 6 }, (err, gz) => {
-      if (err) {
-        res.writeHead(status, { ...finalHeaders, 'Content-Length': buf.length });
-        return isHead ? res.end() : res.end(buf);
-      }
-      res.writeHead(status, {
-        ...finalHeaders,
-        'Content-Encoding': 'gzip',
-        'Vary': 'Accept-Encoding',
-        'Content-Length': gz.length
+  if (buf.length >= 1024 && req) {
+    if (acceptsBrotli(req) && typeof zlib.brotliCompress === 'function') {
+      const opts = { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } };
+      zlib.brotliCompress(buf, opts, (err, br) => {
+        if (err || br.length >= buf.length) {
+          res.writeHead(status, { ...finalHeaders, 'Content-Length': buf.length });
+          return isHead ? res.end() : res.end(buf);
+        }
+        res.writeHead(status, {
+          ...finalHeaders,
+          'Content-Encoding': 'br',
+          'Vary': 'Accept-Encoding',
+          'Content-Length': br.length
+        });
+        return isHead ? res.end() : res.end(br);
       });
-      return isHead ? res.end() : res.end(gz);
-    });
-    return;
+      return;
+    }
+    if (acceptsGzip(req)) {
+      zlib.gzip(buf, { level: 6 }, (err, gz) => {
+        if (err || gz.length >= buf.length) {
+          res.writeHead(status, { ...finalHeaders, 'Content-Length': buf.length });
+          return isHead ? res.end() : res.end(buf);
+        }
+        res.writeHead(status, {
+          ...finalHeaders,
+          'Content-Encoding': 'gzip',
+          'Vary': 'Accept-Encoding',
+          'Content-Length': gz.length
+        });
+        return isHead ? res.end() : res.end(gz);
+      });
+      return;
+    }
   }
   res.writeHead(status, { ...finalHeaders, 'Content-Length': buf.length });
   if (isHead) res.end();
   else res.end(buf);
 }
 
-// Small in-memory ETag + gzip cache for static assets to keep repeated page loads instant
+// Bounded in-memory ETag + Brotli/Gzip cache for static assets
 const _staticCache = new Map();
 const MAX_CACHED_FILE_BYTES = 512 * 1024;
+const MAX_CACHED_FILES = 150;
 
 function sendFile(res, filePath, status = 200, req = null) {
-  const ext = path.extname(filePath).toLowerCase();
+  let effectivePath = filePath;
+  const origExt = path.extname(filePath).toLowerCase();
+  let negotiatedWebp = false;
+
+  // Transparently serve pre-generated sibling .webp when client supports it
+  if (req && WEBP_CANDIDATE_EXTS.has(origExt) && acceptsWebp(req)) {
+    const webpPath = filePath.slice(0, -origExt.length) + '.webp';
+    try {
+      const ws = fs.statSync(webpPath);
+      if (ws.isFile()) {
+        effectivePath = webpPath;
+        negotiatedWebp = true;
+      }
+    } catch { /* fallback to original */ }
+  }
+
+  const ext = path.extname(effectivePath).toLowerCase();
   const type = MIME[ext] || 'application/octet-stream';
   let stat;
   try {
-    stat = fs.statSync(filePath);
+    stat = fs.statSync(effectivePath);
     if (!stat.isFile()) throw new Error('Not a file');
   } catch {
     if (!res.headersSent) res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
@@ -213,16 +263,20 @@ function sendFile(res, filePath, status = 200, req = null) {
     return;
   }
 
-  const etag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+  const etag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}${negotiatedWebp ? '-w' : ''}"`;
+  const isFont = ext === '.woff' || ext === '.woff2';
   const cacheControl = ext === '.html'
     ? 'no-store'
-    : (LONG_CACHE_EXTS.has(ext) ? 'public, max-age=86400' : 'public, max-age=0, must-revalidate');
+    : (isFont
+      ? 'public, max-age=31536000, immutable'
+      : (LONG_CACHE_EXTS.has(ext) ? 'public, max-age=604800, stale-while-revalidate=86400' : 'public, max-age=0, must-revalidate'));
+  const varyHeader = WEBP_CANDIDATE_EXTS.has(origExt) ? 'Accept-Encoding, Accept' : 'Accept-Encoding';
 
   if (req && ext !== '.html' && req.headers['if-none-match'] === etag) {
     res.writeHead(304, {
       'ETag': etag,
       'Cache-Control': cacheControl,
-      'Vary': 'Accept-Encoding',
+      'Vary': varyHeader,
       ...SECURITY_HEADERS
     });
     return res.end();
@@ -233,25 +287,35 @@ function sendFile(res, filePath, status = 200, req = null) {
     'Content-Type': type,
     'Cache-Control': cacheControl,
     ...(ext !== '.html' ? { 'ETag': etag } : {}),
-    'Vary': 'Accept-Encoding',
+    'Vary': varyHeader,
     ...SECURITY_HEADERS
   };
 
-  // Serve cached/compressed buffer for JS/CSS/SVG/HTML files up to 512KB
+  // Serve cached Brotli/Gzip buffer for compressible static files up to 512KB
   if (COMPRESSIBLE_EXTS.has(ext) && stat.size <= MAX_CACHED_FILE_BYTES) {
-    let entry = _staticCache.get(filePath);
+    let entry = _staticCache.get(effectivePath);
     if (!entry || entry.etag !== etag) {
       try {
-        const raw = fs.readFileSync(filePath);
+        const raw = fs.readFileSync(effectivePath);
         const gz = raw.length >= 1024 ? zlib.gzipSync(raw, { level: 6 }) : null;
-        entry = { etag, raw, gz };
-        if (_staticCache.size > 150) _staticCache.clear();
-        _staticCache.set(filePath, entry);
+        const br = (raw.length >= 1024 && typeof zlib.brotliCompressSync === 'function')
+          ? zlib.brotliCompressSync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } })
+          : null;
+        entry = { etag, raw, gz: gz && gz.length < raw.length ? gz : null, br: br && br.length < raw.length ? br : null };
+        if (_staticCache.size >= MAX_CACHED_FILES) {
+          const oldest = _staticCache.keys().next().value;
+          if (oldest !== undefined) _staticCache.delete(oldest);
+        }
+        _staticCache.set(effectivePath, entry);
       } catch {
         entry = null;
       }
     }
     if (entry) {
+      if (entry.br && req && acceptsBrotli(req)) {
+        res.writeHead(status, { ...baseHeaders, 'Content-Encoding': 'br', 'Content-Length': entry.br.length });
+        return isHead ? res.end() : res.end(entry.br);
+      }
       if (entry.gz && req && acceptsGzip(req)) {
         res.writeHead(status, { ...baseHeaders, 'Content-Encoding': 'gzip', 'Content-Length': entry.gz.length });
         return isHead ? res.end() : res.end(entry.gz);
@@ -263,18 +327,28 @@ function sendFile(res, filePath, status = 200, req = null) {
 
   res.writeHead(status, { ...baseHeaders, 'Content-Length': stat.size });
   if (isHead) return res.end();
-  const stream = fs.createReadStream(filePath);
+  const stream = fs.createReadStream(effectivePath);
   stream.on('error', () => {
-    if (!res.headersSent) res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('فایل پیدا نشد');
+    if (!res.headersSent) res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
+    if (!res.writableEnded) res.end('فایل پیدا نشد');
   });
   stream.pipe(res);
 }
 
-/* -------------------- Rate Limiter (در حافظه با پاک‌سازی خودکار) -------------------- */
+/* -------------------- Rate Limiter (در حافظه با سقف و پاک‌سازی خودکار) -------------------- */
 const _rateBuckets = new Map();
+const MAX_RATE_BUCKETS = 10000;
 function rateLimit(key, maxAttempts, windowMs) {
   const now = Date.now();
+  if (_rateBuckets.size >= MAX_RATE_BUCKETS && !_rateBuckets.has(key)) {
+    for (const [k, v] of _rateBuckets) {
+      if (now > v.resetAt) _rateBuckets.delete(k);
+    }
+    if (_rateBuckets.size >= MAX_RATE_BUCKETS) {
+      const oldest = _rateBuckets.keys().next().value;
+      if (oldest !== undefined) _rateBuckets.delete(oldest);
+    }
+  }
   const bucket = _rateBuckets.get(key) || { count: 0, resetAt: now + windowMs };
   if (now > bucket.resetAt) { bucket.count = 0; bucket.resetAt = now + windowMs; }
   bucket.count += 1;
@@ -423,8 +497,21 @@ function createServer(options = {}) {
     }
     const method = (req.method || 'GET').toUpperCase();
 
+    // Optional forced HTTPS redirect behind a TLS-terminating reverse proxy
+    if (process.env.FORCE_HTTPS === '1' &&
+        String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'http' &&
+        req.headers.host && isValidHostHeader(String(req.headers.host))) {
+      const safePath = String(req.url || '/').replace(/[\r\n]/g, '');
+      res.writeHead(301, {
+        Location: `https://${String(req.headers.host).trim()}${safePath.startsWith('/') ? safePath : '/' + safePath}`,
+        ...SECURITY_HEADERS
+      });
+      return res.end();
+    }
+
     if (csrfGuard && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
       if (!verifySameOrigin({ req })) {
+        logSecurityEvent('csrf_blocked', { ip: getClientIp(req), method, route: pathname });
         return json(res, { ok: false, error: 'درخواست امن معتبر نیست (CSRF)' }, 403);
       }
     }

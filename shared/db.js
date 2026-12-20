@@ -398,9 +398,15 @@ try {
 
 execWithRetry(`
 CREATE INDEX IF NOT EXISTS idx_users_role_act ON users(role, active);
+CREATE INDEX IF NOT EXISTS idx_users_disc_role_act ON users(discipline, role, active);
 CREATE INDEX IF NOT EXISTS idx_activity_created ON activity(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_plans_created ON plans(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_reports_user_ym ON self_reports(user_id, year, month);
+CREATE INDEX IF NOT EXISTS idx_ann_targets_user ON announcement_targets(user_id, announcement_id);
+CREATE INDEX IF NOT EXISTS idx_ann_reads_ann_user ON announcement_reads(announcement_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_plan_assign_plan_user ON plan_assignments(plan_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_notif_user_created ON notifications(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_att_sub_coach_disc ON attendance_submissions(coach_id, discipline, created_at DESC);
 `);
 
 /* انتقال خودکار فایل‌های Base64 قدیمی از داخل دیتابیس به فضای ذخیره‌سازی مجزا */
@@ -465,7 +471,24 @@ function verifyPassword(password, hash, salt) {
 
 const now = () => new Date().toISOString();
 const ONLINE_WINDOW_MS = 60 * 1000;
+const PRESENCE_CACHE_MAX = 5000;
+const PRESENCE_CACHE_TTL_MS = 5 * 60 * 1000;
 const _presenceTouchCache = new Map();
+
+function prunePresenceCache(nowMs = Date.now()) {
+  for (const [uid, ts] of _presenceTouchCache) {
+    if (nowMs - ts > PRESENCE_CACHE_TTL_MS) _presenceTouchCache.delete(uid);
+  }
+  if (_presenceTouchCache.size >= PRESENCE_CACHE_MAX) {
+    const drop = Math.ceil(PRESENCE_CACHE_MAX * 0.2);
+    let n = 0;
+    for (const uid of _presenceTouchCache.keys()) {
+      _presenceTouchCache.delete(uid);
+      n += 1;
+      if (n >= drop) break;
+    }
+  }
+}
 
 function isUserOnline(lastSeenAt, windowMs = ONLINE_WINDOW_MS) {
   if (!lastSeenAt) return false;
@@ -481,12 +504,19 @@ function touchUserPresence(userId, force = false) {
   const ms = Date.now();
   const prev = _presenceTouchCache.get(id) || 0;
   if (!force && ms - prev < 15000) return new Date(prev).toISOString();
+  if (_presenceTouchCache.size >= PRESENCE_CACHE_MAX) prunePresenceCache(ms);
   const ts = new Date(ms).toISOString();
   _presenceTouchCache.set(id, ms);
   try {
     run('UPDATE users SET last_seen_at = ? WHERE id = ?', ts, id);
   } catch { /* ignore transient lock */ }
   return ts;
+}
+
+function clampLimit(limit, fallback = 100, max = 500) {
+  const n = Math.floor(Number(limit));
+  if (!Number.isFinite(n) || n < 1) return fallback;
+  return Math.min(max, n);
 }
 
 function clearUserPresence(userId) {
@@ -936,21 +966,53 @@ function getAnnouncement(id) {
 }
 
 function listAnnouncements() {
-  return all('SELECT * FROM announcements WHERE verified=1 ORDER BY pinned DESC, created_at DESC').map((a) => getAnnouncement(a.id));
+  const rows = all(
+    `SELECT a.*, u.full_name AS author
+     FROM announcements a
+     LEFT JOIN users u ON u.id = a.author_id
+     WHERE a.verified = 1
+     ORDER BY a.pinned DESC, a.created_at DESC`
+  );
+  if (!rows.length) return [];
+  const activeCount = get("SELECT COUNT(*) AS c FROM users WHERE role = 'member' AND verified = 1 AND active = 1").c;
+  const targetMap = new Map();
+  for (const t of all('SELECT announcement_id, user_id FROM announcement_targets')) {
+    let list = targetMap.get(t.announcement_id);
+    if (!list) { list = []; targetMap.set(t.announcement_id, list); }
+    list.push(t.user_id);
+  }
+  const readMap = new Map();
+  for (const r of all('SELECT announcement_id, COUNT(*) AS c FROM announcement_reads WHERE verified = 1 GROUP BY announcement_id')) {
+    readMap.set(r.announcement_id, r.c);
+  }
+  return rows.map((a) => {
+    const targets = targetMap.get(a.id) || [];
+    return {
+      ...a,
+      author: a.author || null,
+      targets,
+      read_count: readMap.get(a.id) || 0,
+      reach: a.target_all ? activeCount : targets.length
+    };
+  });
 }
 
 function announcementsFor(userId) {
+  const uid = Number(userId);
   return all(
-    `SELECT a.* FROM announcements a
-     LEFT JOIN announcement_targets t ON t.announcement_id = a.id
-     WHERE a.verified=1 AND (a.target_all = 1 OR t.user_id = ?)
-     GROUP BY a.id ORDER BY a.pinned DESC, a.created_at DESC`,
-    Number(userId)
+    `SELECT a.*, u.full_name AS author,
+            EXISTS(SELECT 1 FROM announcement_reads ar WHERE ar.verified = 1 AND ar.announcement_id = a.id AND ar.user_id = ?) AS is_read
+     FROM announcements a
+     LEFT JOIN announcement_targets t ON t.announcement_id = a.id AND t.user_id = ?
+     LEFT JOIN users u ON u.id = a.author_id
+     WHERE a.verified = 1 AND (a.target_all = 1 OR t.user_id IS NOT NULL)
+     GROUP BY a.id
+     ORDER BY a.pinned DESC, a.created_at DESC`,
+    uid, uid
   ).map((a) => {
-    const read = get('SELECT id FROM announcement_reads WHERE verified=1 AND announcement_id = ? AND user_id = ?', a.id, Number(userId));
-    a.read = !!read;
-    a.author = a.author_id ? (get('SELECT full_name FROM users WHERE id = ?', a.author_id) || {}).full_name : null;
-    return a;
+    const read = !!a.is_read;
+    delete a.is_read;
+    return { ...a, read, author: a.author || null };
   });
 }
 
@@ -996,7 +1058,7 @@ function pushNotification(userId, { type, title, body }) {
 }
 
 function notificationsFor(userId, limit = 40) {
-  return all('SELECT * FROM notifications WHERE verified=1 AND user_id = ? ORDER BY created_at DESC LIMIT ?', Number(userId), Number(limit));
+  return all('SELECT * FROM notifications WHERE verified=1 AND user_id = ? ORDER BY created_at DESC LIMIT ?', Number(userId), clampLimit(limit, 40, 200));
 }
 
 function unreadCount(userId) {
@@ -1075,7 +1137,7 @@ function listAttendanceSubmissions({ coach_id, discipline, limit = 100 } = {}) {
   const params = [];
   if (coach_id) { where.push('s.coach_id = ?'); params.push(Number(coach_id)); }
   if (discipline) { where.push('s.discipline = ?'); params.push(String(discipline)); }
-  params.push(Number(limit));
+  params.push(clampLimit(limit, 100, 500));
   return all(
     `SELECT s.*, c.full_name AS coach_name, c.discipline AS coach_discipline
      FROM attendance_submissions s
@@ -1166,7 +1228,7 @@ function listTuitionReceipts({ user_id, status, year, month, limit = 100 } = {})
   if (status) { where.push('r.status = ?'); params.push(status); }
   if (year) { where.push('r.year = ?'); params.push(Number(year)); }
   if (month) { where.push('r.month = ?'); params.push(Number(month)); }
-  params.push(Number(limit));
+  params.push(clampLimit(limit, 100, 500));
   return all(
     `SELECT r.id, r.user_id, r.year, r.month, r.amount_toman, r.card_last4, r.tracking_code,
             r.note, r.status, r.coach_note, r.reviewed_by, r.reviewed_at, r.created_at,
@@ -1267,7 +1329,37 @@ function getPlan(id) {
 }
 
 function listPlans() {
-  return all('SELECT * FROM plans WHERE verified=1 ORDER BY created_at DESC').map((p) => getPlan(p.id));
+  const plans = all(
+    `SELECT p.*, u.full_name AS author
+     FROM plans p
+     LEFT JOIN users u ON u.id = p.author_id
+     WHERE p.verified = 1
+     ORDER BY p.created_at DESC`
+  );
+  if (!plans.length) return [];
+  const assignMap = new Map();
+  const assignments = all(
+    `SELECT pa.*, u.full_name, u.belt, u.avatar_color
+     FROM plan_assignments pa
+     JOIN users u ON u.id = pa.user_id
+     WHERE pa.verified = 1 AND u.verified = 1
+     ORDER BY u.full_name COLLATE NOCASE`
+  );
+  for (const a of assignments) {
+    let list = assignMap.get(a.plan_id);
+    if (!list) { list = []; assignMap.set(a.plan_id, list); }
+    list.push(a);
+  }
+  return plans.map((p) => {
+    const list = assignMap.get(p.id) || [];
+    return {
+      ...p,
+      author: p.author || null,
+      assignments: list,
+      done_count: list.filter((a) => a.status === 'done').length,
+      total: list.length
+    };
+  });
 }
 
 function updatePlan(id, patch) {
@@ -1409,13 +1501,23 @@ function saveSelfReport({ user_id, year, month, sessions, feeling, note }) {
 }
 
 function clubMatrix(year) {
+  const y = Number(year);
   const members = listMembers({ active: 1 });
+  if (!members.length) return [];
+  const byUser = new Map();
+  for (const r of all('SELECT * FROM progress WHERE verified = 1 AND year = ? ORDER BY month', y)) {
+    r.overall = computeOverall(r);
+    let entry = byUser.get(r.user_id);
+    if (!entry) { entry = { months: {}, rows: [] }; byUser.set(r.user_id, entry); }
+    entry.months[r.month] = r;
+    entry.rows.push(r);
+  }
   return members.map((m) => {
-    const { months, rows } = progressYear(m.id, year);
-    const filled = rows.filter((r) => r.overall !== null);
+    const entry = byUser.get(m.id) || { months: {}, rows: [] };
+    const filled = entry.rows.filter((r) => r.overall !== null);
     const avg = filled.length ? Math.round(filled.reduce((s, r) => s + r.overall, 0) / filled.length) : null;
-    const last = [...rows].sort((a, b) => b.month - a.month)[0] || null;
-    return { member: publicUser(m), months, avg, last_overall: last ? last.overall : null, filled: filled.length };
+    const last = entry.rows.length ? entry.rows[entry.rows.length - 1] : null;
+    return { member: publicUser(m), months: entry.months, avg, last_overall: last ? last.overall : null, filled: filled.length };
   });
 }
 
@@ -1534,7 +1636,7 @@ function logActivity(actor_id, actor_name, action, detail) {
 }
 
 function recentActivity(limit = 12) {
-  return all('SELECT * FROM activity WHERE verified=1 ORDER BY created_at DESC LIMIT ?', Number(limit));
+  return all('SELECT * FROM activity WHERE verified=1 ORDER BY created_at DESC LIMIT ?', clampLimit(limit, 12, 200));
 }
 
 /* -------------------------------- آمار کلی -------------------------------- */

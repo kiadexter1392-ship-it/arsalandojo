@@ -18,18 +18,47 @@ const HOST = process.env.STORAGE_BIND_HOST || '127.0.0.1';
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
+  'X-DNS-Prefetch-Control': 'off',
+  'X-Permitted-Cross-Domain-Policies': 'none',
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
   'Referrer-Policy': 'no-referrer',
   'Cross-Origin-Resource-Policy': 'same-site',
   'Content-Security-Policy': "default-src 'none'; sandbox"
 };
 
-const SIGNED_MEDIA_HEADERS = {
-  ...SECURITY_HEADERS,
-  'Cross-Origin-Resource-Policy': 'cross-origin',
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-  'Vary': 'Origin'
-};
+function allowedMediaOrigins() {
+  const out = new Set();
+  const sources = [
+    process.env.STORAGE_ALLOWED_ORIGINS || '',
+    process.env.MEMBERS_SITE_URL || '',
+    process.env.COACH_SITE_URL || ''
+  ];
+  for (const src of sources) {
+    for (const part of String(src).split(',')) {
+      const s = part.trim();
+      if (!s) continue;
+      try {
+        const u = new URL(s);
+        if (['http:', 'https:'].includes(u.protocol)) out.add(u.origin);
+      } catch { /* ignore invalid origin */ }
+    }
+  }
+  return out;
+}
+
+function signedMediaHeaders(req) {
+  const origin = req && req.headers && req.headers.origin ? String(req.headers.origin).trim() : '';
+  const allow = origin && allowedMediaOrigins().has(origin);
+  return {
+    ...SECURITY_HEADERS,
+    'Cross-Origin-Resource-Policy': 'cross-origin',
+    ...(allow ? {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+      'Vary': 'Origin'
+    } : { 'Vary': 'Origin' })
+  };
+}
 
 function timingSafeMatch(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -84,7 +113,7 @@ function createStorageHttpServer() {
       }
 
       if (method === 'OPTIONS' && url.pathname.startsWith('/s/')) {
-        res.writeHead(204, { ...SIGNED_MEDIA_HEADERS, 'Access-Control-Max-Age': '600' });
+        res.writeHead(204, { ...signedMediaHeaders(req), 'Access-Control-Max-Age': '600' });
         return res.end();
       }
 
@@ -102,7 +131,7 @@ function createStorageHttpServer() {
         if (!obj) return sendJson(res, 404, { ok: false, error: 'فایل پیدا نشد' });
 
         if (req.headers['if-none-match'] === obj.etag) {
-          res.writeHead(304, { ETag: obj.etag, 'Cache-Control': 'private, max-age=120', ...SIGNED_MEDIA_HEADERS });
+          res.writeHead(304, { ETag: obj.etag, 'Cache-Control': 'private, max-age=120', ...signedMediaHeaders(req) });
           return res.end();
         }
         const disp = obj.mime === 'application/pdf' ? 'attachment; filename="document.pdf"' : 'inline';
@@ -112,7 +141,7 @@ function createStorageHttpServer() {
           'Content-Disposition': disp,
           ETag: obj.etag,
           'Cache-Control': 'private, max-age=120',
-          ...SIGNED_MEDIA_HEADERS
+          ...signedMediaHeaders(req)
         });
         return method === 'HEAD' ? res.end() : res.end(obj.buffer);
       }
