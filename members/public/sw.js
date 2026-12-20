@@ -4,7 +4,7 @@
 'use strict';
 
 const SCOPE_URL = new URL(self.registration.scope);
-const CACHE_VERSION = 'v15';
+const CACHE_VERSION = 'v16';
 const CACHE_NAME = 'arslan-dojo-member-' + CACHE_VERSION + '-' + SCOPE_URL.pathname;
 
 const toScopedUrl = (rel) => new URL(rel, SCOPE_URL).href;
@@ -16,6 +16,7 @@ const CORE_ASSETS = [
   './',
   'offline.html',
   'manifest.json',
+  'landing.css',
   'ui/style.css',
   'ui/shell.css',
   'ui/ui.js',

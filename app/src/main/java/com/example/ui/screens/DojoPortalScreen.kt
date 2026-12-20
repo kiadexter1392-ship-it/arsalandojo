@@ -119,7 +119,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.min
 
-private const val SITE_BASE_URL = "https://arsalan.up.railway.app/"
+private const val SITE_BASE_URL = "https://arsalandojo.onrender.com/"
 
 private fun isLoginRouteUrl(url: String?): Boolean {
     val lower = url?.lowercase() ?: return false
@@ -1452,7 +1452,7 @@ fun DojoPortalScreen(
                                 val uri = request?.url ?: return null
                                 val host = uri.host?.lowercase() ?: ""
                                 val path = uri.path ?: ""
-                                if (host == "arsalan.up.railway.app" || host.endsWith(".arsalan.up.railway.app")) {
+                                if (host == "arsalandojo.onrender.com" || host.endsWith(".arsalandojo.onrender.com")) {
                                     if (path == "/OneTimeCode.js" || path.endsWith("/OneTimeCode.js")) {
                                         return WebResourceResponse(
                                             "application/javascript",
@@ -1535,7 +1535,7 @@ fun DojoPortalScreen(
                                     return true
                                 }
                                 val host = uri.host?.lowercase() ?: ""
-                                if (host == "arsalan.up.railway.app" || host.endsWith(".arsalan.up.railway.app")) {
+                                if (host == "arsalandojo.onrender.com" || host.endsWith(".arsalandojo.onrender.com")) {
                                     return scheme != "https"
                                 }
                                 if (scheme == "https" || scheme == "http") {
@@ -1819,7 +1819,7 @@ internal fun LuxuryPurpleAmbientBackdrop(modifier: Modifier = Modifier) {
 private fun isAllowedDojoDownloadUrl(url: URL): Boolean {
     if (!url.protocol.equals("https", ignoreCase = true)) return false
     val host = url.host?.lowercase() ?: return false
-    return host == "arsalan.up.railway.app" || host.endsWith(".arsalan.up.railway.app")
+    return host == "arsalandojo.onrender.com" || host.endsWith(".arsalandojo.onrender.com")
 }
 
 private fun sanitizeExportFileName(raw: String?, fallback: String): String {

@@ -1,0 +1,59 @@
+# Arslan Dojo — Render Blueprint
+# Deploy via Render Dashboard -> New -> Blueprint (or Web Service using Dockerfile).
+# Note: Free plan has ephemeral filesystem (data resets on redeploy/restart) and sleeps after idle.
+# For persistent SQLite & uploaded files, upgrade to a paid plan and uncomment the `disk` section below.
+
+services:
+  - type: web
+    name: arsalan-dojo
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    # disk:
+    #   name: arsalan-data
+    #   mountPath: /data
+    #   sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: FORCE_HTTPS
+        value: "1"
+      - key: ARSLAN_DATA_DIR
+        value: /data
+      - key: COACH_PORT
+        value: "4174"
+      - key: MEMBER_PORT
+        value: "4173"
+      - key: STORAGE_PORT
+        value: "4175"
+      - key: ARSLAN_STORAGE_SECRET
+        generateValue: true
+      - key: ARSLAN_INTERNAL_PROXY_TOKEN
+        generateValue: true
+      - key: ARSLAN_ENCRYPTION_KEY
+        generateValue: true
+      - key: ADMIN_USERNAME
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ADMIN_NAME
+        sync: false
+      - key: ADMIN_SYNC_PASSWORD
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_IDS
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: PAYMENT_PORTAL_URL
+        sync: false
+      - key: STORAGE_ALLOWED_ORIGINS
+        sync: false
+      - key: STORAGE_PUBLIC_URL
+        sync: false
+      - key: MEMBERS_SITE_URL
+        sync: false

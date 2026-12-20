@@ -76,7 +76,7 @@ process.on('SIGINT', () => shutdown(0));
 process.on('SIGTERM', () => shutdown(0));
 
 if (process.env.NODE_ENV === 'production' && !process.env.ARSLAN_DATA_DIR && !process.env.ARSLAN_DB) {
-  console.warn('[warn] متغیر ARSLAN_DATA_DIR تنظیم نشده است؛ برای جلوگیری از ازدست‌رفتن SQLite در Railway یک Volume وصل کرده و ARSLAN_DATA_DIR را روی مسیر آن بگذارید.');
+  console.warn('[warn] متغیر ARSLAN_DATA_DIR تنظیم نشده است؛ برای جلوگیری از ازدست‌رفتن SQLite در Render (پلن دارای Disk) یک دیسک پایدار به /data وصل کرده و ARSLAN_DATA_DIR را روی مسیر آن بگذارید.');
 }
 if (process.env.NODE_ENV === 'production' && process.env.STORAGE_PUBLIC_URL && !process.env.ARSLAN_STORAGE_SECRET) {
   console.warn('[warn] STORAGE_PUBLIC_URL بدون ARSLAN_STORAGE_SECRET تنظیم شده است؛ در تولید مقدار یکسان ARSLAN_STORAGE_SECRET را روی هر دو سرویس بگذارید.');
@@ -98,7 +98,7 @@ function probeLocal(port, pathname = '/healthz') {
 }
 
 if (PORT) {
-  /* Railway / Custom Domain Gateway: یک پورت عمومی با تفکیک وب و فضای ذخیره‌سازی */
+  /* Render / Custom Domain Gateway: یک پورت عمومی با تفکیک وب و فضای ذخیره‌سازی */
   const proxyServer = http.createServer(async (req, res) => {
     // Strip any attacker-supplied internal proxy headers before routing
     req.headers = stripUntrustedProxyHeaders(req.headers);

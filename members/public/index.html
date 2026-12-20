@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5">
-  <meta name="theme-color" content="#f3ebff">
+  <meta name="theme-color" content="#0b0714">
   <meta name="description" content="باشگاه رزمی ارسلان دوجو در خادم‌آباد؛ کلاس‌های کاراته، کراسفیت، بوکس، ژیمناستیک و موی‌تای بانوان.">
   <meta name="keywords" content="باشگاه رزمی, کاراته, کراسفیت, بوکس, ژیمناستیک, موی تای, ارسلان دوجو, تمرین, ورزش">
   <meta name="author" content="Arslan Dojo">
@@ -15,11 +15,13 @@
   <link rel="apple-touch-icon" href="/ui/icons/club-logo.png">
   <link rel="manifest" href="/manifest.json">
   <link rel="preload" href="/ui/fonts/vazirmatn-arabic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/images/card-karate.webp" as="image" type="image/webp">
   <link rel="stylesheet" href="/ui/fonts/vazirmatn.css">
   <link rel="stylesheet" href="/ui/style.css?v=purple-6">
+  <link rel="stylesheet" href="/landing.css?v=1">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
-<body>
+<body class="landing-page">
 
 <!-- NAV -->
 <nav class="nav">
@@ -28,24 +30,202 @@
     <span class="nav-brand-name">ARSLAN DOJO</span>
   </div>
   <div class="nav-links" id="navLinks">
+    <a href="#disciplines">رشته‌ها</a>
     <a href="#features">امکانات</a>
-    <a href="#honors">ویترین افتخارات مربیان</a>
+    <a href="#honors">افتخارات</a>
     <a href="#pricing">شهریه</a>
     <a href="#contact">تماس</a>
-    <a href="#auth">ورود / ثبت‌نام</a>
+    <a href="#auth" class="nav-cta-link">ورود / ثبت‌نام</a>
   </div>
   <button class="nav-menu-btn" id="menuBtn" aria-label="منو">☰</button>
 </nav>
 
 <!-- HERO -->
 <section class="hero">
-  <div class="hero-inner">
-    <div class="hero-badge">باشگاه ارسلان دوجو</div>
-    <h1>تمرین منظم،<br><em>زیر نظر مربی باشگاه</em></h1>
-    <p>برنامهٔ تمرینی مربی، ارزیابی ماهانه، وضعیت شهریه و اطلاعیه‌های کلاس‌ها برای شاگردان باشگاه.</p>
-    <div class="hero-btns">
-      <a href="#auth" class="btn btn-gold">ثبت‌نام یا ورود شاگرد</a>
-      <a href="#features" class="btn btn-ghost">بخش‌های پنل</a>
+  <div class="hero-shell">
+    <div class="hero-copy">
+      <div class="hero-badge"><span class="hero-badge-dot" aria-hidden="true"></span> باشگاه رزمی ارسلان دوجو · خادم‌آباد</div>
+      <h1>قدرت، نظم و تکنیک<br><em>در یک دوجوی حرفه‌ای</em></h1>
+      <p class="hero-lead">کلاس‌های تخصصی کاراته، بوکس، کراسفیت، ژیمناستیک و موی‌تای بانوان زیر نظر مربی؛ مناسب مبتدی تا قهرمانی با برنامهٔ اختصاصی و ارزیابی ماهانه.</p>
+      <div class="hero-btns">
+        <a href="#auth" class="btn btn-gold" id="heroStartBtn">ثبت‌نام یا ورود شاگرد ←</a>
+        <a href="#disciplines" class="btn btn-ghost">مشاهده رشته‌ها</a>
+      </div>
+      <div class="hero-trust-chips" aria-label="مزایای شروع">
+        <span class="hero-chip"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg> مناسب مبتدی تا حرفه‌ای</span>
+        <span class="hero-chip"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/></svg> آقایان، بانوان و خردسالان</span>
+        <span class="hero-chip"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M3 3v18h18"/><path d="m7 14 4-4 4 3 5-6"/></svg> نمودار پیشرفت ماهانه</span>
+      </div>
+    </div>
+
+    <div class="hero-visual">
+      <div class="hero-stage">
+        <img id="heroStageImg" class="hero-stage-img" src="/images/card-karate.webp" alt="کاراته در باشگاه رزمی ارسلان دوجو" width="600" height="660" fetchpriority="high" decoding="async">
+        <div class="hero-stage-scrim" aria-hidden="true"></div>
+        <div class="hero-stage-top">
+          <span class="hero-stage-tag" id="heroStageTag">رشته پرطرفدار باشگاه</span>
+          <img class="hero-stage-logo" src="/ui/icons/club-logo.png" alt="نشان ارسلان دوجو" width="44" height="44" decoding="async">
+        </div>
+        <div class="hero-stage-caption">
+          <div>
+            <div class="hero-stage-title" id="heroStageTitle">کاراته</div>
+            <div class="hero-stage-sub" id="heroStageSub">تمرکز، دفاع شخصی، انضباط و آمادگی برای آزمون کمربند</div>
+          </div>
+          <div class="hero-mini-bars" aria-hidden="true">
+            <span style="height:45%"></span>
+            <span style="height:68%"></span>
+            <span style="height:56%"></span>
+            <span style="height:82%"></span>
+            <span style="height:100%"></span>
+          </div>
+        </div>
+      </div>
+      <div class="hero-switcher" role="tablist" aria-label="پیش‌نمایش رشته‌ها">
+        <button type="button" class="hero-switch-btn active" role="tab" aria-selected="true" data-disc="کاراته" data-img="/images/card-karate.webp" data-tag="رشته پرطرفدار باشگاه" data-sub="تمرکز، دفاع شخصی، انضباط و آمادگی برای آزمون کمربند">کاراته</button>
+        <button type="button" class="hero-switch-btn" role="tab" aria-selected="false" data-disc="بوکس" data-img="/images/card-boxing.webp" data-tag="سرعت و قدرت ضربه" data-sub="فوت‌ورک، نفس‌گیری، هماهنگی و تخلیه انرژی حرفه‌ای">بوکس</button>
+        <button type="button" class="hero-switch-btn" role="tab" aria-selected="false" data-disc="کراسفیت" data-img="/images/card-crossfit.webp" data-tag="چربی‌سوزی و استقامت" data-sub="تمرین‌های ترکیبی قدرتی و هوازی برای بدن آماده">کراسفیت</button>
+        <button type="button" class="hero-switch-btn" role="tab" aria-selected="false" data-disc="موی تای" data-img="/images/card-muaythai.webp" data-tag="ویژه بانوان" data-sub="آموزش تخصصی موی‌تای در محیط امن و پرانرژی">موی‌تای بانوان</button>
+        <button type="button" class="hero-switch-btn" role="tab" aria-selected="false" data-disc="ژیمناستیک" data-img="/images/card-gym.webp" data-tag="انعطاف و تعادل" data-sub="تقویت پایه حرکتی، چابکی و اعتمادبه‌نفس بدن">ژیمناستیک</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="hero-metrics" aria-label="ویژگی‌های عددی باشگاه">
+    <div class="metric-tile"><strong>۵</strong><span>رشته تخصصی رزمی و بدنسازی</span></div>
+    <div class="metric-tile"><strong>۵</strong><span>شاخص ارزیابی ماهانه علمی</span></div>
+    <div class="metric-tile"><strong>۳</strong><span>رده سنی خردسال، نوجوان و بزرگسال</span></div>
+    <div class="metric-tile"><strong>۱۰۰٪</strong><span>مدیریت آنلاین با تاریخ شمسی</span></div>
+  </div>
+</section>
+
+<!-- DISCIPLINES SHOWCASE -->
+<section class="section" id="disciplines">
+  <div class="section-label">رشته‌های باشگاه</div>
+  <div class="section-title">رشتهٔ مناسب خودتان را انتخاب کنید</div>
+  <p class="section-sub">روی هر رشته که کلیک کنید، فرم ثبت‌نام با انتخاب خودکار همان رشته برای شما باز می‌شود تا بدون معطلی شروع کنید.</p>
+
+  <div class="disciplines-grid">
+    <article class="disc-card">
+      <div class="disc-media">
+        <span class="disc-badge">بزرگسالان و خردسالان</span>
+        <picture>
+          <source srcset="/images/card-karate.webp" type="image/webp">
+          <img src="/images/card-karate.jpg" alt="کلاس کاراته باشگاه ارسلان دوجو" width="480" height="504" loading="lazy" decoding="async">
+        </picture>
+      </div>
+      <div class="disc-body">
+        <h3>کاراته</h3>
+        <p>آموزش اصولی کاتا، کومیته، دفاع شخصی، افزایش تمرکز و آمادگی برای آزمون‌های ارتقای کمربند.</p>
+        <button type="button" class="disc-cta" data-pick-disc="کاراته">انتخاب و ثبت‌نام در کاراته ←</button>
+      </div>
+    </article>
+
+    <article class="disc-card">
+      <div class="disc-media">
+        <span class="disc-badge">آقایان و نوجوانان</span>
+        <picture>
+          <source srcset="/images/card-boxing.webp" type="image/webp">
+          <img src="/images/card-boxing.jpg" alt="کلاس بوکس باشگاه ارسلان دوجو" width="480" height="504" loading="lazy" decoding="async">
+        </picture>
+      </div>
+      <div class="disc-body">
+        <h3>بوکس</h3>
+        <p>تقویت سرعت واکنش، قدرت ضربه، استقامت قلبی‌عروقی، گارد و تکنیک‌های مبارزه استاندارد.</p>
+        <button type="button" class="disc-cta" data-pick-disc="بوکس">انتخاب و ثبت‌نام در بوکس ←</button>
+      </div>
+    </article>
+
+    <article class="disc-card">
+      <div class="disc-media">
+        <span class="disc-badge">بدنسازی عملکردی</span>
+        <picture>
+          <source srcset="/images/card-crossfit.webp" type="image/webp">
+          <img src="/images/card-crossfit.jpg" alt="کلاس کراسفیت باشگاه ارسلان دوجو" width="480" height="504" loading="lazy" decoding="async">
+        </picture>
+      </div>
+      <div class="disc-body">
+        <h3>کراسفیت</h3>
+        <p>تمرینات پرفشار و اصولی برای چربی‌سوزی، عضله‌سازی، افزایش قدرت و آمادگی جسمانی کامل.</p>
+        <button type="button" class="disc-cta" data-pick-disc="کراسفیت">انتخاب و ثبت‌نام در کراسفیت ←</button>
+      </div>
+    </article>
+
+    <article class="disc-card">
+      <div class="disc-media">
+        <span class="disc-badge">ویژه بانوان</span>
+        <picture>
+          <source srcset="/images/card-muaythai.webp" type="image/webp">
+          <img src="/images/card-muaythai.jpg" alt="کلاس موی‌تای بانوان باشگاه ارسلان دوجو" width="480" height="504" loading="lazy" decoding="async">
+        </picture>
+      </div>
+      <div class="disc-body">
+        <h3>موی‌تای بانوان</h3>
+        <p>هنر هشت عضو در فضایی اختصاصی و امن ویژه بانوان؛ افزایش اعتمادبه‌نفس، دفاع شخصی و تناسب اندام.</p>
+        <button type="button" class="disc-cta" data-pick-disc="موی تای">انتخاب و ثبت‌نام در موی‌تای ←</button>
+      </div>
+    </article>
+
+    <article class="disc-card">
+      <div class="disc-media">
+        <span class="disc-badge">انعطاف و تعادل</span>
+        <picture>
+          <source srcset="/images/card-gym.webp" type="image/webp">
+          <img src="/images/card-gym.jpg" alt="کلاس ژیمناستیک باشگاه ارسلان دوجو" width="480" height="504" loading="lazy" decoding="async">
+        </picture>
+      </div>
+      <div class="disc-body">
+        <h3>ژیمناستیک</h3>
+        <p>پرورش انعطاف‌پذیری، هماهنگی عصب و عضله، تعادل و چابکی با برنامه‌ریزی ایمن و مرحله‌به‌مرحله.</p>
+        <button type="button" class="disc-cta" data-pick-disc="ژیمناستیک">انتخاب و ثبت‌نام در ژیمناستیک ←</button>
+      </div>
+    </article>
+  </div>
+
+  <div class="kids-strip">
+    <div class="kids-card">
+      <picture>
+        <source srcset="/images/card-karate-kids.webp" type="image/webp">
+        <img src="/images/card-karate-kids.jpg" alt="کاراته خردسالان" width="112" height="112" loading="lazy" decoding="async">
+      </picture>
+      <div>
+        <h4>کاراته خردسالان</h4>
+        <p>آموزش نظم، احترام، اعتمادبه‌نفس و دفاع شخصی با روشی شاد و ایمن مخصوص کودکان.</p>
+        <button type="button" class="kids-link" data-pick-disc="کاراته">ثبت‌نام کودک در کاراته ←</button>
+      </div>
+    </div>
+    <div class="kids-card">
+      <picture>
+        <source srcset="/images/card-crossfit-kids.webp" type="image/webp">
+        <img src="/images/card-crossfit-kids.jpg" alt="کراسفیت خردسالان" width="112" height="112" loading="lazy" decoding="async">
+      </picture>
+      <div>
+        <h4>کراسفیت خردسالان</h4>
+        <p>بازی‌های حرکتی هدفمند برای تقویت استقامت، تعادل و رشد جسمانی سالم کودکان.</p>
+        <button type="button" class="kids-link" data-pick-disc="کراسفیت">ثبت‌نام کودک در کراسفیت ←</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 3-STEP JOURNEY -->
+<section class="section" id="how">
+  <div class="section-label">شروع سریع</div>
+  <div class="section-title">در ۳ قدم ساده عضو باشگاه شوید</div>
+  <div class="steps-grid">
+    <div class="step-card">
+      <div class="step-num">۰۱</div>
+      <h3>ثبت‌نام آنلاین یا با گوگل</h3>
+      <p>در کمتر از یک دقیقه رشتهٔ خود را انتخاب کرده و حساب کاربری شاگرد را بسازید.</p>
+    </div>
+    <div class="step-card">
+      <div class="step-num">۰۲</div>
+      <h3>دریافت برنامه و زمان‌بندی</h3>
+      <p>برنامهٔ تمرینی مربی، زمان‌بندی کلاس‌ها و اطلاعیه‌های مهم مستقیماً در پنل شما نمایش داده می‌شود.</p>
+    </div>
+    <div class="step-card">
+      <div class="step-num">۰۳</div>
+      <h3>ارزیابی و پیشرفت ماهانه</h3>
+      <p>نتایج آزمون‌های ماهانه را در نمودارهای خطی و ستونی ببینید و جایگاه خود را در لیدربرد بالا ببرید.</p>
     </div>
   </div>
 </section>
@@ -55,10 +235,20 @@
   <div class="section-label">بخش‌های پنل</div>
   <div class="section-title">در پنل شاگردان چه می‌بینید؟</div>
   <div class="features-grid">
-    <div class="feature-card"><div class="feature-icon"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 7h6M9 12h6M9 17h4"/></svg></div><h3>برنامهٔ تمرینی</h3><p>تمرین‌هایی که مربی برای شما ثبت می‌کند، با شرح حرکات و تاریخ انجام.</p></div>
-    <div class="feature-card"><div class="feature-icon"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m7 14 4-4 4 3 5-6"/></svg></div><h3>ارزیابی ماهانه</h3><p>نمره‌های استقامت، قدرت، تکنیک، انعطاف و انضباط که هر ماه ثبت می‌شوند.</p></div>
-    <div class="feature-card"><div class="feature-icon"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1z"/><path d="M15 9a4 4 0 0 1 0 6"/><path d="M18 6a8 8 0 0 1 0 12"/></svg></div><h3>اطلاعیه‌های کلاس</h3><p>زمان آزمون کمربند، زمان‌بندی کلاس‌ها و خبرهای باشگاه.</p></div>
+    <div class="feature-card"><div class="feature-icon"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 7h6M9 12h6M9 17h4"/></svg></div><h3>برنامهٔ تمرینی</h3><p>تمرین‌هایی که مربی برای شما ثبت می‌کند، با شرح حرکات و تاریخ شمسی انجام.</p></div>
+    <div class="feature-card"><div class="feature-icon"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m7 14 4-4 4 3 5-6"/></svg></div><h3>ارزیابی ماهانه و لیدربرد</h3><p>ثبت نمرات واقعی هر ماه با نمودار خطی، ستونی و رتبه‌بندی رقابتی بین شاگردان.</p></div>
+    <div class="feature-card"><div class="feature-icon"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1z"/><path d="M15 9a4 4 0 0 1 0 6"/><path d="M18 6a8 8 0 0 1 0 12"/></svg></div><h3>زمان‌بندی و اطلاعیه‌ها</h3><p>زمان آزمون کمربند، زمان‌بندی کلاس‌ها و خبرهای رسمی باشگاه در یک نگاه.</p></div>
     <div class="feature-card"><div class="feature-icon"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg></div><h3>شهریه و فیش واریزی</h3><p>مشاهده وضعیت شهریه، دریافت شماره پیگیری خودکار و ارسال فیش واریزی برای مدیریت.</p></div>
+  </div>
+  <div class="pillars-bar" aria-label="شاخص‌های آزمون آمادگی جسمانی">
+    <span class="pillars-title">۵ شاخص اصلی ارزیابی ماهانه در ارسلان دوجو:</span>
+    <div class="pillars-list">
+      <span class="pillar-pill">استقامت</span>
+      <span class="pillar-pill">قدرت</span>
+      <span class="pillar-pill">تکنیک</span>
+      <span class="pillar-pill">انضباط</span>
+      <span class="pillar-pill">انعطاف</span>
+    </div>
   </div>
 </section>
 
@@ -241,6 +431,12 @@
   </div>
 </footer>
 
+<!-- STICKY MOBILE CTA BAR -->
+<div class="mobile-cta-bar" aria-label="اقدام سریع موبایل">
+  <a href="tel:+989016399804" class="btn btn-ghost"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg> تماس</a>
+  <a href="#auth" class="btn btn-gold">ثبت‌نام یا ورود شاگرد</a>
+</div>
+
 <!-- TOAST -->
 <div id="toastBox" aria-live="polite"></div>
 
@@ -273,6 +469,54 @@
     box.appendChild(el);
     setTimeout(function() { if (el.parentNode) el.remove(); }, 3500);
   }
+
+  /* ── Hero Discipline Preview Switcher & Card Quick-Pick ── */
+  var stageImg = document.getElementById('heroStageImg');
+  var stageTitle = document.getElementById('heroStageTitle');
+  var stageSub = document.getElementById('heroStageSub');
+  var stageTag = document.getElementById('heroStageTag');
+  document.querySelectorAll('.hero-switch-btn').forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      document.querySelectorAll('.hero-switch-btn').forEach(function(b) {
+        b.classList.remove('active');
+        b.setAttribute('aria-selected', 'false');
+      });
+      btn.classList.add('active');
+      btn.setAttribute('aria-selected', 'true');
+      var nextSrc = btn.getAttribute('data-img');
+      if (stageImg && nextSrc) {
+        stageImg.style.opacity = '0.35';
+        setTimeout(function() {
+          stageImg.src = nextSrc;
+          stageImg.alt = btn.getAttribute('data-disc') + ' در باشگاه رزمی ارسلان دوجو';
+          stageImg.style.opacity = '1';
+        }, 120);
+      }
+      if (stageTitle) stageTitle.textContent = btn.textContent.trim();
+      if (stageSub) stageSub.textContent = btn.getAttribute('data-sub') || '';
+      if (stageTag) stageTag.textContent = btn.getAttribute('data-tag') || '';
+    });
+  });
+
+  document.querySelectorAll('[data-pick-disc]').forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      var disc = btn.getAttribute('data-pick-disc') || '';
+      if (typeof showAuth === 'function') showAuth('register');
+      var sel = registerForm ? registerForm.querySelector('select[name="discipline"]') : null;
+      if (sel && disc) {
+        sel.value = disc;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      var authSec = document.getElementById('auth');
+      if (authSec && authSec.scrollIntoView) {
+        authSec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      setTimeout(function() {
+        var nameInp = registerForm ? registerForm.querySelector('input[name="full_name"]') : null;
+        if (nameInp) nameInp.focus();
+      }, 320);
+    });
+  });
 
   /* ── Mobile Menu ── */
   var menuBtn = document.getElementById('menuBtn');

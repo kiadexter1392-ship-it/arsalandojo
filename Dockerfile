@@ -1,8 +1,8 @@
 # Compile the standalone React demo during image build; runtime remains Node-only.
 FROM node:22-bookworm-slim AS gooey-build
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci
+COPY package.json package-lock.json* ./
+RUN if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
 COPY components ./components
 COPY lib ./lib
 COPY gooey-demo ./gooey-demo
@@ -14,7 +14,7 @@ RUN npm run check:gooey && npm run build:gooey
 FROM node:22-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json* ./
 COPY start.js ./
 COPY coach ./coach
 COPY members ./members

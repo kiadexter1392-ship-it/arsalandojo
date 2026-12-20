@@ -76,7 +76,7 @@ async function main() {
   const dashJs = fs.readFileSync(path.join(ROOT, 'coach/public/dashboard.js'), 'utf8');
   const careJs = fs.readFileSync(path.join(ROOT, 'coach/public/care.js'), 'utf8');
   const panelJs = fs.readFileSync(path.join(ROOT, 'members/public/panel.js'), 'utf8');
-  const railwayJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'railway.json'), 'utf8'));
+  const renderYaml = fs.readFileSync(path.join(ROOT, 'render.yaml'), 'utf8');
   const envExample = fs.readFileSync(path.join(ROOT, '.env.example'), 'utf8');
 
   assert.match(shellCss, /\.chip-row\s*\{[^}]*flex-wrap:\s*wrap/, '.chip-row must wrap for 320px screens');
@@ -89,10 +89,10 @@ async function main() {
   assert.doesNotMatch(dashJs, /window\.open\([^)]*\/api\/export\//, 'dashboard CSV exports must not use popup window.open');
   assert.doesNotMatch(careJs, /window\.open\([^)]*\/api\/export\//, 'care CSV exports must not use popup window.open');
   assert.ok(academyJs.includes('AndroidDojoBridge.saveDataUrlFile'), 'academy.js CSV export must bridge Android WebView');
-  assert.equal(railwayJson.deploy.healthcheckPath, '/health', 'railway.json must point to /health');
+  assert.match(renderYaml, /healthCheckPath:\s*\/health/, 'render.yaml must point to /health');
   assert.ok(envExample.includes('ARSLAN_DATA_DIR=') && envExample.includes('GEMINI_API_KEY='), '.env.example must document required vars');
 
-  // Verify shared/server keeps long keepAliveTimeout for Railway proxy
+  // Verify shared/server keeps long keepAliveTimeout for reverse proxy
   const sharedServerSrc = fs.readFileSync(path.join(ROOT, 'shared/server.js'), 'utf8');
   assert.ok(sharedServerSrc.includes('keepAliveTimeout = 65000') && sharedServerSrc.includes('headersTimeout = 66000'));
 
@@ -148,8 +148,8 @@ async function main() {
       headers: {
         cookie: coachCookie,
         'Content-Type': 'application/json',
-        origin: 'https://arsalan.up.railway.app',
-        'x-forwarded-host': 'arsalan.up.railway.app'
+        origin: 'https://arsalandojo.onrender.com',
+        'x-forwarded-host': 'arsalandojo.onrender.com'
       },
       body: JSON.stringify({ notes: 'test note' })
     });

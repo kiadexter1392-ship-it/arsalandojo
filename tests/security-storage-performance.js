@@ -336,7 +336,7 @@ function rawHttpGet(urlStr, headers = {}) {
     assert.equal(Object.prototype.hasOwnProperty.call(cleanedObj, '__proto__'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(cleanedObj, 'constructor'), false);
     assert.equal(cleanedObj.ok, 'yes');
-    assert.equal(isValidHostHeader('arsalan.up.railway.app'), true);
+    assert.equal(isValidHostHeader('arsalandojo.onrender.com'), true);
     assert.equal(isValidHostHeader('evil.com/@trusted'), false);
     assert.equal(isValidHostHeader('evil.com/path'), false);
 

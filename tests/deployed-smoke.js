@@ -1,8 +1,8 @@
 'use strict';
-// Live, non-destructive Railway check: only creates then revokes login sessions.
+// Live, non-destructive deployment check: only creates then revokes login sessions.
 // Credentials may be overridden by repository secrets; never print cookies/passwords.
 const assert = require('node:assert/strict');
-const BASE = (process.env.LIVE_URL || 'https://kia-dexter-production.up.railway.app').replace(/\/$/, '');
+const BASE = (process.env.LIVE_URL || 'https://arsalandojo.onrender.com').replace(/\/$/, '');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function request(route, options = {}) {
   return fetch(BASE + route, { redirect: 'manual', signal: AbortSignal.timeout(20000),
