@@ -25,7 +25,7 @@
     else if (d.includes('بوکس')) file = 'card-boxing.jpg';
     else if (d.includes('ژیمناستیک')) file = 'card-gym.jpg';
     else if (d.includes('موی تای') || d.includes('موی‌تای')) file = 'card-muaythai.jpg';
-    return prefix + '/images/' + file + '?v=4';
+    return prefix + '/images/' + file + '?v=5';
   }
 
   function computeFanMetrics(containerW, n) {

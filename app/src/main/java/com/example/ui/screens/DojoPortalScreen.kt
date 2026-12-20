@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.print.PrintAttributes
 import android.print.PrintManager
 import android.util.Base64
@@ -15,6 +16,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.ServiceWorkerClient
+import android.webkit.ServiceWorkerController
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -129,17 +132,27 @@ private fun isLoginRouteUrl(url: String?): Boolean {
 private fun resolveDojoCardDrawableRes(path: String): Int? {
     val clean = path.lowercase()
     return when {
-        clean.endsWith("/__dojo_assets/karate.jpg") || clean.endsWith("/images/card-karate.jpg") ->
+        clean.endsWith("/__dojo_assets/karate.jpg") ||
+            clean.endsWith("/images/card-karate.jpg") ||
+            clean.endsWith("/images/card-karate.webp") ->
             R.drawable.img_card_karate
-        clean.endsWith("/__dojo_assets/gymnastics.jpg") || clean.endsWith("/images/card-gym.jpg") ->
+        clean.endsWith("/__dojo_assets/gymnastics.jpg") ||
+            clean.endsWith("/images/card-gym.jpg") ||
+            clean.endsWith("/images/card-gym.webp") ->
             R.drawable.img_card_gym
         clean.endsWith("/__dojo_assets/muay_thai.jpg") ||
             clean.endsWith("/images/card-muaythai.jpg") ||
-            clean.endsWith("/images/card-muay-thai.jpg") ->
+            clean.endsWith("/images/card-muaythai.webp") ||
+            clean.endsWith("/images/card-muay-thai.jpg") ||
+            clean.endsWith("/images/card-muay-thai.webp") ->
             R.drawable.img_card_muay_thai
-        clean.endsWith("/__dojo_assets/boxing.jpg") || clean.endsWith("/images/card-boxing.jpg") ->
+        clean.endsWith("/__dojo_assets/boxing.jpg") ||
+            clean.endsWith("/images/card-boxing.jpg") ||
+            clean.endsWith("/images/card-boxing.webp") ->
             R.drawable.img_card_boxing
-        clean.endsWith("/__dojo_assets/crossfit.jpg") || clean.endsWith("/images/card-crossfit.jpg") ->
+        clean.endsWith("/__dojo_assets/crossfit.jpg") ||
+            clean.endsWith("/images/card-crossfit.jpg") ||
+            clean.endsWith("/images/card-crossfit.webp") ->
             R.drawable.img_card_crossfit
         else -> null
     }
@@ -154,6 +167,38 @@ private fun getCachedCardAssetBytes(context: Context, resId: Int): ByteArray? {
     }.getOrNull() ?: return null
     dojoCardAssetCache.putIfAbsent(resId, loaded)
     return loaded
+}
+
+private fun interceptDojoAssetRequest(context: Context, request: WebResourceRequest?): WebResourceResponse? {
+    val uri = request?.url ?: return null
+    val host = uri.host?.lowercase() ?: ""
+    val path = uri.path ?: ""
+    if (host != "arsalandojo.onrender.com" && !host.endsWith(".arsalandojo.onrender.com")) {
+        return null
+    }
+    if (path == "/OneTimeCode.js" || path.endsWith("/OneTimeCode.js")) {
+        return WebResourceResponse(
+            "application/javascript",
+            "UTF-8",
+            200,
+            "OK",
+            mapOf("Cache-Control" to "public, max-age=604800, immutable"),
+            ByteArrayInputStream(SMOOTH_ONE_TIME_CODE_JS_BYTES)
+        )
+    }
+    val cardDrawableRes = resolveDojoCardDrawableRes(path) ?: return null
+    val bytes = getCachedCardAssetBytes(context, cardDrawableRes) ?: return null
+    return WebResourceResponse(
+        "image/jpeg",
+        null,
+        200,
+        "OK",
+        mapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Cache-Control" to "no-cache, must-revalidate"
+        ),
+        ByteArrayInputStream(bytes)
+    )
 }
 
 private val GLASS_THEME_AND_VIEWPORT_JS = """
@@ -1401,6 +1446,20 @@ fun DojoPortalScreen(
                                 setAcceptCookie(true)
                                 setAcceptThirdPartyCookies(webView, true)
                             }
+                            clearCache(true)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                                runCatching {
+                                    ServiceWorkerController.getInstance().setServiceWorkerClient(
+                                        object : ServiceWorkerClient() {
+                                            override fun shouldInterceptRequest(
+                                                request: WebResourceRequest?
+                                            ): WebResourceResponse? {
+                                                return interceptDojoAssetRequest(ctx, request)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
                         settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
@@ -1449,39 +1508,8 @@ fun DojoPortalScreen(
                                 view: WebView?,
                                 request: WebResourceRequest?
                             ): WebResourceResponse? {
-                                val uri = request?.url ?: return null
-                                val host = uri.host?.lowercase() ?: ""
-                                val path = uri.path ?: ""
-                                if (host == "arsalandojo.onrender.com" || host.endsWith(".arsalandojo.onrender.com")) {
-                                    if (path == "/OneTimeCode.js" || path.endsWith("/OneTimeCode.js")) {
-                                        return WebResourceResponse(
-                                            "application/javascript",
-                                            "UTF-8",
-                                            200,
-                                            "OK",
-                                            mapOf("Cache-Control" to "public, max-age=604800, immutable"),
-                                            ByteArrayInputStream(SMOOTH_ONE_TIME_CODE_JS_BYTES)
-                                        )
-                                    }
-                                    val cardDrawableRes = resolveDojoCardDrawableRes(path)
-                                    if (cardDrawableRes != null) {
-                                        val bytes = getCachedCardAssetBytes(ctx, cardDrawableRes)
-                                        if (bytes != null) {
-                                            return WebResourceResponse(
-                                                "image/jpeg",
-                                                null,
-                                                200,
-                                                "OK",
-                                                mapOf(
-                                                    "Access-Control-Allow-Origin" to "*",
-                                                    "Cache-Control" to "public, max-age=604800, immutable"
-                                                ),
-                                                ByteArrayInputStream(bytes)
-                                            )
-                                        }
-                                    }
-                                }
-                                return super.shouldInterceptRequest(view, request)
+                                return interceptDojoAssetRequest(ctx, request)
+                                    ?: super.shouldInterceptRequest(view, request)
                             }
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
