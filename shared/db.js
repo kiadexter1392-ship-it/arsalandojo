@@ -99,7 +99,7 @@ CREATE TABLE IF NOT EXISTS users (
   age            INTEGER,
   weight_kg      REAL,
   height_cm      REAL,
-  belt           TEXT DEFAULT 'سفید',
+  belt           TEXT DEFAULT NULL,
   style          TEXT,
   experience     TEXT,
   join_date      TEXT,
@@ -312,6 +312,9 @@ try {
   if (!userCols.has('insurance_file_name')) db.exec('ALTER TABLE users ADD COLUMN insurance_file_name TEXT DEFAULT NULL');
   if (!userCols.has('insurance_updated_at')) db.exec('ALTER TABLE users ADD COLUMN insurance_updated_at TEXT DEFAULT NULL');
   if (!userCols.has('last_seen_at')) db.exec('ALTER TABLE users ADD COLUMN last_seen_at TEXT DEFAULT NULL');
+  db.exec(`UPDATE users SET belt = NULL WHERE belt IS NOT NULL
+    AND LOWER(TRIM(COALESCE(discipline, style, ''))) NOT LIKE '%کاراته%'
+    AND LOWER(TRIM(COALESCE(discipline, style, ''))) NOT LIKE '%karate%'`);
 
   const recCols = new Set(all("PRAGMA table_info('tuition_receipts')").map(c => c.name));
   if (!recCols.has('receipt_key')) db.exec('ALTER TABLE tuition_receipts ADD COLUMN receipt_key TEXT DEFAULT NULL');
@@ -553,10 +556,17 @@ function findById(id) {
   return get('SELECT * FROM users WHERE id = ?', Number(id));
 }
 
+function isKarateDiscipline(value) {
+  const s = String(value || '').trim().toLowerCase();
+  if (!s) return false;
+  return s.includes('کاراته') || s.includes('karate');
+}
+
 function publicUser(u) {
   if (!u) return null;
   // Unreviewed imported sporting claims must not appear as facts, even in a profile.
   if (!u.verified) u = { ...u, belt:null, experience:null, notes:null, join_date:null };
+  if (!isKarateDiscipline(u.discipline || u.style)) u = { ...u, belt: null };
   return {
     id: u.id,
     role: u.role,
@@ -623,7 +633,7 @@ function createUser(data, role = 'member') {
     data.age ? Number(data.age) : null,
     data.weight_kg ? Number(data.weight_kg) : null,
     data.height_cm ? Number(data.height_cm) : null,
-    data.belt || null,
+    isKarateDiscipline(data.discipline || data.style) ? (data.belt || null) : null,
     data.style || data.discipline || null,
     data.experience || null,
     data.join_date || ts.slice(0, 10),
@@ -640,6 +650,13 @@ function createUser(data, role = 'member') {
 
 function updateUser(id, data) {
   data = { ...data, ...normalizeMemberDetails(data) };
+  const current = findById(id);
+  const effDisc = data.discipline !== undefined
+    ? data.discipline
+    : (data.style !== undefined ? data.style : (current ? (current.discipline || current.style) : ''));
+  if (!isKarateDiscipline(effDisc)) {
+    data.belt = null;
+  }
   const fields = [];
   const values = [];
   const allowed = ['full_name', 'email', 'phone', 'gender', 'birth_date', 'blood_group', 'age', 'weight_kg', 'height_cm',
@@ -1101,12 +1118,12 @@ function recordAttendance({ user_id, session_date, status, note, class_id = null
 
 function listAttendanceByDate(session_date) {
   return all(
-    `SELECT a.*, u.full_name, u.belt, u.discipline
+    `SELECT a.*, u.full_name, u.belt, u.discipline, u.style
      FROM member_attendance a
      JOIN users u ON u.id = a.user_id
      WHERE a.session_date = ? AND u.verified = 1 AND u.role = 'member'`,
     session_date
-  );
+  ).map((r) => ({ ...r, belt: isKarateDiscipline(r.discipline || r.style) ? r.belt : null }));
 }
 
 function createAttendanceSubmission({ coach_id, class_id = null, discipline = null, session_date, entries = [], note = null }) {
@@ -1244,7 +1261,12 @@ function listTuitionReceipts({ user_id, status, year, month, limit = 100 } = {})
      ORDER BY CASE r.status WHEN 'pending' THEN 0 WHEN 'rejected' THEN 1 ELSE 2 END, r.created_at DESC
      LIMIT ?`,
     ...params
-  ).map((r) => ({ ...r, has_receipt_image: !!r.has_receipt_image, has_photo: !!r.has_photo }));
+  ).map((r) => ({
+    ...r,
+    belt: isKarateDiscipline(r.discipline) ? r.belt : null,
+    has_receipt_image: !!r.has_receipt_image,
+    has_photo: !!r.has_photo
+  }));
 }
 
 function reviewTuitionReceipt(id, { status, coach_note }, coach_id) {
@@ -1726,7 +1748,7 @@ module.exports = {
   db, DB_PATH, DATA_DIR, storage, sleepSync, execWithRetry, closeDb,
   all, get, run, now,
   hashPassword, verifyPassword,
-  findByUsername, findByEmail, normalizeEmail, findById, publicUser, createUser, updateUser, deleteUser, deleteMemberCascade, listMembers,
+  findByUsername, findByEmail, normalizeEmail, findById, isKarateDiscipline, publicUser, createUser, updateUser, deleteUser, deleteMemberCascade, listMembers,
   getUserInsurance, setUserInsurance,
   getUserPhoto, setUserPhoto,
   ONLINE_WINDOW_MS, isUserOnline, touchUserPresence, clearUserPresence,

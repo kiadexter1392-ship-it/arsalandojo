@@ -58,10 +58,10 @@ function seedIfEmpty() {
   /* ساخت چند شاگرد نمونه برای تست */
   const demoMembers = [
     { full_name: 'علی رضایی', username: 'kia', gender: 'مرد', discipline: 'کاراته', belt: 'سبز', age: 16 },
-    { full_name: 'مریم احمدی', username: 'maryam', gender: 'زن', discipline: 'ژیمناستیک', belt: 'زرد', age: 14 },
-    { full_name: 'حسین محمدی', username: 'hossein', gender: 'مرد', discipline: 'بوکس', belt: 'سفید', age: 18 },
-    { full_name: 'زهرا کریمی', username: 'zahra', gender: 'زن', discipline: 'موی تای', belt: 'نارنجی', age: 20 },
-    { full_name: 'امیر حسینی', username: 'amir', gender: 'مرد', discipline: 'کراسفیت', belt: 'آبی', age: 22 },
+    { full_name: 'مریم احمدی', username: 'maryam', gender: 'زن', discipline: 'ژیمناستیک', belt: null, age: 14 },
+    { full_name: 'حسین محمدی', username: 'hossein', gender: 'مرد', discipline: 'بوکس', belt: null, age: 18 },
+    { full_name: 'زهرا کریمی', username: 'zahra', gender: 'زن', discipline: 'موی تای', belt: null, age: 20 },
+    { full_name: 'امیر حسینی', username: 'amir', gender: 'مرد', discipline: 'کراسفیت', belt: null, age: 22 },
   ];
 
   const members = demoMembers.map((m) => {

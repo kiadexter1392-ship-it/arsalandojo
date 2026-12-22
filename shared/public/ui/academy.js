@@ -4,6 +4,7 @@
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fa = value => window.Jalali ? window.Jalali.faNum(value) : Number(value).toLocaleString('fa-IR');
   const J = window.Jalali;
+  const isKarate = v => { const s = String(v || '').trim().toLowerCase(); return !!s && (s.includes('کاراته') || s.includes('karate')); };
   const empty = text => `<p class="academy-empty">${esc(text || 'هنوز اطلاعاتی ثبت نشده است.')}</p>`;
   const prefix = document.body.dataset.prefix;
   const admin = /\/admin\/?$/.test(location.pathname);
@@ -248,6 +249,20 @@
     const rowData = row ? row.data : defaults;
     $('formFields').innerHTML = Object.entries(fields).map(([key, field]) => input(key, field, rowData[key], current, rowData)).join('');
     bindJalaliPickersInForm();
+    if (['users', 'people'].includes(current)) {
+      const discSel = $('field-discipline');
+      const beltInp = $('field-belt');
+      const beltWrap = beltInp ? beltInp.closest('label') : null;
+      const syncBelt = () => {
+        if (!beltWrap || !beltInp) return;
+        const show = isKarate(discSel ? discSel.value : (rowData.discipline || rowData.style || ''));
+        beltWrap.hidden = !show;
+        beltInp.disabled = !show;
+        if (!show) beltInp.value = '';
+      };
+      syncBelt();
+      if (discSel) discSel.addEventListener('change', syncBelt);
+    }
     if (current === 'classes') {
       const discSel = $('field-discipline');
       const bindMemberBox = () => {
@@ -293,6 +308,7 @@
         }
       }
     }
+    if (['users', 'people'].includes(formKind) && !isKarate(body.discipline)) body.belt = null;
     $('saveRecord').disabled = true; $('formError').textContent = '';
     try { await api(['users', 'people'].includes(formKind) ? '/users' + (row ? '/' + row.id : '') : `/records/${formKind}${row ? '/' + row.id : ''}`, row ? 'PUT' : 'POST', body); $('recordDialog').close(); invalidateReferences(formKind); if (['users', 'people'].includes(formKind)) await loadPeople(true); if (current === formKind) await show(formKind); }
     catch (err) { $('formError').textContent = err.message; } finally { $('saveRecord').disabled = false; }
@@ -476,6 +492,7 @@
         <article class="academy-record">
           <h3>${esc(p.full_name)}</h3>
           <dl>${Object.entries(fields).map(([k, label]) => {
+            if (k === 'belt' && !isKarate(p.discipline || p.style)) return '';
             let v = p[k];
             if (k === 'active') v = v ? 'فعال' : 'غیرفعال';
             else if (k === 'role') v = v === 'coach' ? 'مربی' : 'شاگرد';
@@ -495,7 +512,7 @@
     $('exportPeople').onclick = () => {
       const fields = ['full_name', 'username', 'phone', 'discipline', 'gender', 'birth_date', 'blood_group', 'age', 'weight_kg', 'height_cm', 'belt'];
       const cell = v => '"' + String(v ?? '').replace(/^[\s\uFEFF]*[=+\-@]/, "'$&").replace(/"/g, '""') + '"';
-      const lines = [fields, ...people.filter(p => p.role === 'member').map(p => fields.map(k => k === 'birth_date' && p[k] ? fmtJalaliDate(p[k]) : p[k]))].map(row => row.map(cell).join(',')).join('\r\n');
+      const lines = [fields, ...people.filter(p => p.role === 'member').map(p => fields.map(k => k === 'birth_date' && p[k] ? fmtJalaliDate(p[k]) : (k === 'belt' && !isKarate(p.discipline || p.style) ? '' : p[k])))].map(row => row.map(cell).join(',')).join('\r\n');
       const content = '\uFEFF' + lines;
       saveCsv('academy-students.csv', content);
     };

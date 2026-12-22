@@ -6,6 +6,7 @@
 
   const { api, toast, esc, fa, avatar, renderJalaliPicker, bindJalaliPickers, svg } = UI;
   const J = root.Jalali;
+  const isKarate = (v) => { const s = String(v || '').trim().toLowerCase(); return !!s && (s.includes('کاراته') || s.includes('karate')); };
 
   function todayISO() {
     return new Date().toISOString().slice(0, 10);
@@ -89,7 +90,7 @@
           ${rows.length ? `
             <div class="table-wrap"><table class="data compact" id="attTable">
               <thead><tr>
-                <th>شاگرد</th><th>رشته / کمربند</th><th>وضعیت جلسه</th><th>یادداشت</th><th>وضعیت پیگیری</th>
+                <th>شاگرد</th><th>${rows.some((m) => isKarate(m.discipline)) ? 'رشته / کمربند' : 'رشته'}</th><th>وضعیت جلسه</th><th>یادداشت</th><th>وضعیت پیگیری</th>
               </tr></thead>
               <tbody>
                 ${rows.map((m) => `
@@ -106,7 +107,7 @@
                         </div>
                       </div>
                     </td>
-                    <td>${esc(m.discipline || '—')} · <span class="tiny muted">${esc(m.belt || '—')}</span></td>
+                    <td>${esc(m.discipline || '—')}${isKarate(m.discipline) ? ` · <span class="tiny muted">${esc(m.belt || '—')}</span>` : ''}</td>
                     <td>
                       <div class="chip-row" role="group" aria-label="وضعیت حضور ${esc(m.full_name)}">
                         <button type="button" class="chip ${m.status === 'present' ? 'active' : ''}" data-att-set="present">حاضر</button>

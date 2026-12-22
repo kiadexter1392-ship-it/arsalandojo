@@ -373,7 +373,7 @@ function doRegister(ctx, b) {
     age: b.age,
     weight_kg: b.weight_kg,
     height_cm: b.height_cm,
-    belt: b.belt ? sanitize(String(b.belt), 40) : 'سفید',
+    belt: db.isKarateDiscipline(b.discipline || b.style) ? (b.belt ? sanitize(String(b.belt), 40) : 'سفید') : null,
     discipline: b.discipline || b.style ? sanitize(String(b.discipline || b.style), 60) : null,
     style: b.discipline || b.style ? sanitize(String(b.discipline || b.style), 60) : null,
     experience: b.experience ? sanitize(String(b.experience), 160) : null,
@@ -570,6 +570,9 @@ app.put('/api/me', (ctx) => {
   if (u.impersonated) return bad(ctx, 'برای ویرایش پروفایل باید مستقیماً وارد حساب خود شوید', 403);
   const b = ctx.body || {};
   if (b.phone && !/^[0-9+\-\s]{7,15}$/.test(String(b.phone))) return bad(ctx, 'شماره موبایل معتبر نیست');
+  const effDisc = b.discipline !== undefined
+    ? sanitize(String(b.discipline), 60)
+    : (b.style !== undefined ? sanitize(String(b.style), 60) : (u.discipline || u.style || ''));
   const updated = db.updateUser(u.id, {
     full_name: b.full_name !== undefined ? sanitize(String(b.full_name), 120) : undefined,
     email: b.email,
@@ -580,7 +583,7 @@ app.put('/api/me', (ctx) => {
     age: b.age,
     weight_kg: b.weight_kg,
     height_cm: b.height_cm,
-    belt: b.belt !== undefined ? sanitize(String(b.belt), 40) : undefined,
+    belt: db.isKarateDiscipline(effDisc) ? (b.belt !== undefined ? sanitize(String(b.belt), 40) : undefined) : null,
     style: b.discipline !== undefined || b.style !== undefined ? sanitize(String(b.discipline || b.style), 60) : undefined,
     discipline: b.discipline !== undefined ? sanitize(String(b.discipline), 60) : undefined,
     experience: b.experience !== undefined ? sanitize(String(b.experience), 160) : undefined

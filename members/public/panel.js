@@ -6,6 +6,7 @@
 
   const { api, toast, modal, closeModal, esc, fa, STATUS, METRICS, heatClass, avatar } = UI;
   const J = window.Jalali;
+  const isKarate = (v) => { const s = String(v || '').trim().toLowerCase(); return !!s && (s.includes('کاراته') || s.includes('karate')); };
 
   let CFG = null;
   let ME = null;
@@ -163,7 +164,7 @@
               <div>
                 <div class="bold" style="font-size:19px">سلام ${esc(ME.full_name)}</div>
                 <div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">
-                  ${ME.belt ? `<span class="badge gold">کمربند ${esc(ME.belt)}</span>` : '<span class="badge">کمربند ثبت نشده</span>'}
+                  ${isKarate(ME.discipline || ME.style) ? (ME.belt ? `<span class="badge gold">کمربند ${esc(ME.belt)}</span>` : '<span class="badge">کمربند ثبت نشده</span>') : ''}
                   ${ME.style ? `<span class="badge blue">${esc(ME.style)}</span>` : ''}
                   ${ME.experience ? `<span class="badge">سابقه: ${esc(ME.experience)}</span>` : ''}
                   ${ME.verified ? `<span class="badge dark">عضو از ${J.formatShort(ME.created_at)}</span>` : '<span class="badge">اطلاعات قدیمی در انتظار بازبینی مدیر</span>'}
@@ -884,7 +885,6 @@
   /* ============================== پروفایل =============================== */
 
   function renderProfile(box) {
-    const belts = CFG.belts || ['سفید'];
     box.innerHTML = `
       <div class="split">
         <div class="card">
@@ -979,7 +979,7 @@
             <div class="card-head"><div class="card-title"><span class="dot" style="background:var(--green);box-shadow:0 0 10px var(--green)"></span> خلاصه عضویت</div></div>
             <ul class="small muted" style="margin:0;padding-inline-start:18px">
               <li>عضو از: ${J.formatJalali(ME.created_at)}</li>
-              <li>کمربند ثبت‌شده: ${esc(ME.belt || 'ثبت نشده')}</li>
+              ${isKarate(ME.discipline || ME.style) ? `<li>کمربند ثبت‌شده: ${esc(ME.belt || 'ثبت نشده')}</li>` : ''}
             </ul>
           </div>
           <div id="profilePwaSlot"></div>
@@ -1205,6 +1205,7 @@
         ME = r.user;
         document.getElementById('meAvatar').innerHTML = UI.avatar(ME);
         toast('اطلاعات ذخیره شد', 'ok');
+        renderProfile(box);
       } catch (err) { toast(err.message, 'warn'); }
     });
 

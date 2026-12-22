@@ -9,6 +9,7 @@
     avatar, nl2br, downloadFile, PATH_PREFIX, svg, renderJalaliPicker, bindJalaliPickers, renderDualCharts
   } = UI;
   const J = window.Jalali;
+  const isKarate = (v) => { const s = String(v || '').trim().toLowerCase(); return !!s && (s.includes('کاراته') || s.includes('karate')); };
 
   let CFG = null;
   let ME = null;
@@ -252,7 +253,7 @@
             <div class="list-item">
               ${avatar(m, 'sm')}
               <div class="grow">
-                <div class="title">${esc(m.full_name)} <span class="tiny muted">${esc(m.discipline || m.belt || '')}</span></div>
+                <div class="title">${esc(m.full_name)} <span class="tiny muted">${esc(m.discipline || '')}</span></div>
                 <div class="row wrap" style="gap:6px;margin-top:4px">
                   <span class="badge red">${fa(m.consecutive_absences)} غیبت متوالی</span>
                 </div>
@@ -308,7 +309,7 @@
                   ${avatar({ id: m.id, full_name: m.full_name, avatar_color: m.avatar_color, has_photo: m.has_photo, photo_updated_at: m.photo_updated_at }, 'sm')}
                   <div class="grow">
                     <div class="row wrap" style="gap:6px"><span class="title">${esc(m.full_name)}</span>${presenceBadge(m)}</div>
-                    <div class="tiny">@${esc(m.username)} · ${esc(m.belt || '—')} · عضویت ${J.formatShort(m.created_at)}</div>
+                    <div class="tiny">@${esc(m.username)}${isKarate(m.discipline || m.style) && m.belt ? ` · ${esc(m.belt)}` : ''} · عضویت ${J.formatShort(m.created_at)}</div>
                   </div>
                   <button class="btn sm ghost" data-open-member="${m.id}">پروفایل</button>
                 </div>`).join('') : emptyHTML('شاگردی در این رشته ثبت نشده است', 'people')}
@@ -354,8 +355,9 @@
   /* ================================ شاگردان =============================== */
 
   async function renderMembers(box) {
-    const belts = [...new Set(MEMBERS.map((m) => m.belt).filter(Boolean))];
     const coachDisc = ME.discipline || ME.style || '';
+    const showBeltUi = !coachDisc || isKarate(coachDisc);
+    const belts = showBeltUi ? [...new Set(MEMBERS.filter((m) => isKarate(m.discipline || m.style)).map((m) => m.belt).filter(Boolean))] : [];
 
     box.innerHTML = `
       <div class="card">
@@ -369,10 +371,10 @@
               <span class="ic">⌕</span>
               <input id="memberSearch" type="text" placeholder="جستجوی نام، نام کاربری یا موبایل" value="${esc(state.memberQuery)}" style="width:210px">
             </div>
-            <select id="beltFilter" style="width:135px">
+            ${showBeltUi ? `<select id="beltFilter" style="width:135px">
               <option value="">همه کمربندها</option>
               ${belts.map((b) => `<option value="${esc(b)}" ${state.memberBelt === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}
-            </select>
+            </select>` : ''}
             <select id="presenceFilter" style="width:130px">
               <option value="">وضعیت اتصال</option>
               <option value="online" ${state.memberPresence === 'online' ? 'selected' : ''}>فقط آنلاین‌ها</option>
@@ -410,7 +412,7 @@
       document.getElementById('membersTable').innerHTML = rows.length ? `
         <div class="table-wrap"><table class="data">
           <thead><tr>
-            <th>شاگرد</th><th>رشته / کمربند</th><th>مشخصات بدنی و تماس</th>
+            <th>شاگرد</th><th>${showBeltUi ? 'رشته / کمربند' : 'رشته'}</th><th>مشخصات بدنی و تماس</th>
             <th>میانگین ${fa(CFG.jalaliYear)}</th><th>وضعیت حضور</th><th>تمرین باز</th><th>عملیات</th>
           </tr></thead>
           <tbody>
@@ -430,7 +432,7 @@
               <td>
                 <div class="row wrap" style="gap:4px">
                   ${m.discipline || m.style ? `<span class="badge blue">${esc(m.discipline || m.style)}</span>` : ''}
-                  <span class="badge gold">${esc(m.belt || '—')}</span>
+                  ${isKarate(m.discipline || m.style) ? `<span class="badge gold">${esc(m.belt || '—')}</span>` : ''}
                 </div>
               </td>
               <td class="tiny">
@@ -480,7 +482,7 @@
       clearTimeout(t);
       t = setTimeout(draw, 180);
     });
-    document.getElementById('beltFilter').addEventListener('change', (e) => { state.memberBelt = e.target.value; draw(); });
+    document.getElementById('beltFilter')?.addEventListener('change', (e) => { state.memberBelt = e.target.value; draw(); });
     document.getElementById('presenceFilter').addEventListener('change', (e) => { state.memberPresence = e.target.value; draw(); });
     document.getElementById('activeFilter').addEventListener('change', (e) => { state.memberActive = e.target.value; draw(); });
     document.getElementById('followupFilter').addEventListener('change', (e) => { state.memberFollowup = e.target.value; draw(); });
@@ -493,6 +495,8 @@
   function memberForm(existing) {
     const isEdit = !!existing;
     const coachDisc = ME.discipline || ME.style || '';
+    const initialDisc = existing ? (existing.discipline || existing.style || '') : coachDisc;
+    const initialIsKarate = isKarate(initialDisc);
     modal({
       title: isEdit ? 'ویرایش شاگرد' : 'ثبت شاگرد جدید',
       wide: true,
@@ -508,8 +512,8 @@
             <div class="field"><label>سن</label><input name="age" type="number" min="4" max="90" value="${existing && existing.age ? existing.age : ''}"></div>
             <div class="field"><label>قد (سانتی‌متر)</label><input name="height_cm" type="number" min="80" max="230" value="${existing && existing.height_cm ? existing.height_cm : ''}"></div>
             <div class="field"><label>وزن (کیلوگرم)</label><input name="weight_kg" type="number" step="0.1" min="15" max="250" value="${existing && existing.weight_kg ? existing.weight_kg : ''}"></div>
-            <div class="field"><label>کمربند</label>
-              <select name="belt">${(CFG.belts || ['سفید', 'زرد', 'نارنجی', 'سبز', 'آبی', 'قهوه‌ای', 'مشکی دان ۱']).map((b) => `<option ${existing && existing.belt === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select>
+            <div class="field" id="memberBeltField"${initialIsKarate ? '' : ' hidden'}><label>کمربند</label>
+              <select name="belt"${initialIsKarate ? '' : ' disabled'}>${(CFG.belts || ['سفید', 'زرد', 'نارنجی', 'سبز', 'آبی', 'قهوه‌ای', 'مشکی دان ۱']).map((b) => `<option ${existing && existing.belt === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select>
             </div>
           </div>
           <div class="grid-3">
@@ -543,6 +547,7 @@
             const data = {};
             new FormData(f).forEach((v, k) => { data[k] = v; });
             data.active = !!f.querySelector('input[name=active]')?.checked;
+            if (!isKarate(data.discipline || coachDisc)) data.belt = null;
             try {
               if (isEdit) {
                 await api('/api/members/' + existing.id, { method: 'PUT', body: data });
@@ -558,7 +563,19 @@
           }
         }
       ],
-      onMount: (overlay) => bindJalaliPickers(overlay)
+      onMount: (overlay) => {
+        bindJalaliPickers(overlay);
+        const discSel = overlay.querySelector('select[name="discipline"]');
+        const beltWrap = overlay.querySelector('#memberBeltField');
+        const beltSel = beltWrap?.querySelector('select[name="belt"]');
+        if (discSel && beltWrap && beltSel) {
+          discSel.addEventListener('change', () => {
+            const show = isKarate(discSel.value);
+            beltWrap.hidden = !show;
+            beltSel.disabled = !show;
+          });
+        }
+      }
     });
   }
 
@@ -590,7 +607,7 @@
             </div>
             <div class="tiny">@${esc(m.username)} · عضو از ${J.formatJalali(m.created_at)}</div>
             <div class="row wrap" style="gap:6px;margin-top:6px">
-              <span class="badge gold">${esc(m.belt || '—')}</span>
+              ${isKarate(m.discipline || m.style) ? `<span class="badge gold">${esc(m.belt || '—')}</span>` : ''}
               ${m.discipline || m.style ? `<span class="badge blue">${esc(m.discipline || m.style)}</span>` : ''}
               ${m.experience ? `<span class="badge">${esc(m.experience)}</span>` : ''}
               ${m.active ? '' : '<span class="badge red">غیرفعال</span>'}
@@ -947,7 +964,7 @@
         ${MEMBERS.map((m) => `<label class="check" data-pick="${esc(m.full_name.toLowerCase())}" style="width:100%">
           <input type="checkbox" class="pick" value="${m.id}" ${selected.includes(m.id) ? 'checked' : ''}>
           <span>${esc(m.full_name)}</span>
-          <span class="badge" style="margin-inline-start:auto">${esc(m.belt || '—')}</span>
+          ${isKarate(m.discipline || m.style) && m.belt ? `<span class="badge" style="margin-inline-start:auto">${esc(m.belt)}</span>` : (m.discipline || m.style ? `<span class="badge" style="margin-inline-start:auto">${esc(m.discipline || m.style)}</span>` : '')}
         </label>`).join('')}
       </div>
     </div>`;
@@ -1111,7 +1128,7 @@
     const picker = `
       <div class="row wrap" style="gap:10px;margin-bottom:14px">
         <select id="memberSel" style="min-width:min(230px, 100%);max-width:100%">
-          ${MEMBERS.map((m) => `<option value="${m.id}" ${m.id === state.progressUserId ? 'selected' : ''}>${esc(m.full_name)} — ${esc(m.belt || '')}</option>`).join('')}
+          ${MEMBERS.map((m) => `<option value="${m.id}" ${m.id === state.progressUserId ? 'selected' : ''}>${esc(m.full_name)}${isKarate(m.discipline || m.style) && m.belt ? ' — ' + esc(m.belt) : ((m.discipline || m.style) ? ' — ' + esc(m.discipline || m.style) : '')}</option>`).join('')}
         </select>
         <select id="monthCustomSel" style="width:130px">
           ${J.MONTHS.map((mn, idx) => `<option value="${idx + 1}" ${state.progressMonth === (idx + 1) ? 'selected' : ''}>${esc(mn)}</option>`).join('')}
@@ -1334,20 +1351,22 @@
       if (val !== null) chartPoints.push({ label: J.MONTHS[m - 1], value: val });
     }
 
+    const coachDisc = ME.discipline || ME.style || '';
+    const showBeltCol = !coachDisc || isKarate(coachDisc);
     target.innerHTML = `
       <div style="margin-bottom:16px">
         ${renderDualCharts(chartPoints, { emptyText: 'داده‌ای برای رسم نمودارهای سالانه ثبت نشده است.' })}
       </div>
       <div class="table-wrap"><table class="data compact">
         <thead><tr>
-          <th style="min-width:170px">شاگرد</th><th>کمربند</th>
+          <th style="min-width:170px">شاگرد</th>${showBeltCol ? '<th>کمربند</th>' : ''}
           ${J.MONTHS.map((mn) => `<th style="min-width:58px">${esc(mn.slice(0, 4))}</th>`).join('')}
           <th>میانگین</th>
         </tr></thead>
         <tbody>
           ${rows.map((r) => `<tr>
             <td><div class="row" style="gap:8px">${avatar(r.member, 'sm')}<span>${esc(r.member.full_name)}</span></div></td>
-            <td class="tiny">${esc(r.member.belt || '—')}</td>
+            ${showBeltCol ? `<td class="tiny">${isKarate(r.member.discipline || r.member.style) ? esc(r.member.belt || '—') : '—'}</td>` : ''}
             ${Array.from({ length: 12 }, (_, i) => {
               const c = r.months[i + 1];
               const v = c ? c.overall : null;
@@ -1356,7 +1375,7 @@
             <td><span class="heat ${heatClass(r.avg)}">${r.avg === null ? '—' : fa(r.avg)}</span></td>
           </tr>`).join('')}
           <tr style="background:var(--panel)">
-            <td class="bold">میانگین رشته</td><td></td>
+            <td class="bold">میانگین رشته</td>${showBeltCol ? '<td></td>' : ''}
             ${monthAvg.map((v) => `<td><span class="heat ${heatClass(v)}">${v === null ? '—' : fa(v)}</span></td>`).join('')}
             <td></td>
           </tr>
@@ -1540,7 +1559,7 @@
               <div class="field"><label>نام کاربری</label><input class="en" value="${esc(ME.username)}" disabled></div>
             </div>
             <div class="grid-2">
-              <div class="field"><label>درجه / کمربند</label><input name="belt" value="${esc(ME.belt || '')}"></div>
+              ${isKarate(ME.discipline || ME.style) ? `<div class="field"><label>درجه / کمربند</label><input name="belt" value="${esc(ME.belt || '')}"></div>` : ''}
               <div class="field"><label>رشته تخصصی</label><input value="${esc(ME.discipline || ME.style || 'ثبت نشده')}" disabled></div>
             </div>
             <div class="field"><label>درباره مربی</label><textarea name="notes" rows="3">${esc(ME.notes || '')}</textarea></div>

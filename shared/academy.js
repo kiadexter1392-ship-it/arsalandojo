@@ -602,7 +602,8 @@ function personDetail(actor, role, id) {
   });
   const info = [
     ['رشته', u.discipline], ['جنسیت', u.gender], ['تاریخ تولد', fmtDateJalali(u.birth_date)], ['سن', u.age],
-    ['وزن (کیلوگرم)', u.weight_kg], ['قد (سانتی‌متر)', u.height_cm], ['کمربند', u.belt],
+    ['وزن (کیلوگرم)', u.weight_kg], ['قد (سانتی‌متر)', u.height_cm],
+    ...(db.isKarateDiscipline(u.discipline || u.style) ? [['کمربند', u.belt]] : []),
     ['گروه خونی', u.blood_group], ['سابقه تمرین', u.experience],
     ['تلفن', u.phone], ['تاریخ عضویت', fmtDateJalali(u.join_date)],
   ].filter(([, v]) => v !== null && v !== undefined && v !== '');
@@ -910,7 +911,7 @@ function mount(app, options) {
       const header=['نام شاگرد','رشته','کمربند','سال','ماه','مبلغ (تومان)','۴ رقم کارت','کد پیگیری','وضعیت','یادداشت شاگرد','پاسخ مدیریت','تاریخ ثبت (شمسی)'];
       const lines=[header.map(csvCell).join(',')];
       for(const r of receipts){
-        lines.push([r.full_name,r.discipline||'-',r.belt||'-',r.year,JALALI_MONTHS[r.month-1]||r.month,r.amount_toman,r.card_last4||'-',r.tracking_code,statusLabel[r.status]||r.status,r.note||'',r.coach_note||'',formatJalaliDateTime(r.created_at)].map(csvCell).join(','));
+        lines.push([r.full_name,r.discipline||'-',db.isKarateDiscipline(r.discipline)?(r.belt||'-'):'-',r.year,JALALI_MONTHS[r.month-1]||r.month,r.amount_toman,r.card_last4||'-',r.tracking_code,statusLabel[r.status]||r.status,r.note||'',r.coach_note||'',formatJalaliDateTime(r.created_at)].map(csvCell).join(','));
       }
       ctx.res.setHeader('Content-Disposition',`attachment; filename="tuition-receipts-${year||j.jy}.csv"`);
       ctx.text('\uFEFF'+lines.join('\r\n'),200,'text/csv; charset=utf-8');

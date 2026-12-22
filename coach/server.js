@@ -382,10 +382,11 @@ app.put('/api/me', (ctx) => {
     }
     cleanPhone = ph || null;
   }
+  const effDisc = b.style !== undefined ? sanitize(String(b.style), 60) : (u.discipline || u.style || '');
   const updated = db.updateUser(u.id, {
     full_name: b.full_name !== undefined ? sanitize(String(b.full_name), 120) : undefined,
     phone: cleanPhone,
-    belt: b.belt !== undefined ? sanitize(String(b.belt), 40) : undefined,
+    belt: db.isKarateDiscipline(effDisc) ? (b.belt !== undefined ? sanitize(String(b.belt), 40) : undefined) : null,
     notes: b.notes !== undefined ? sanitize(String(b.notes), 1000) : undefined,
     style: b.style !== undefined ? sanitize(String(b.style), 60) : undefined
   });
@@ -440,7 +441,7 @@ app.get('/api/overview', (ctx) => {
       full_name: m.full_name,
       username: m.username,
       discipline: m.discipline || m.style || '',
-      belt: m.belt || '',
+      belt: db.isKarateDiscipline(m.discipline || m.style) ? (m.belt || '') : '',
       avatar_color: m.avatar_color,
       has_photo: !!(m.avatar_key || m.avatar_photo),
       photo_updated_at: m.avatar_updated_at || null,
@@ -518,7 +519,7 @@ app.get('/api/members', (ctx) => {
     ok: true,
     coachDiscipline: disc || null,
     members,
-    belts: [...new Set(rows.map((r) => r.belt).filter(Boolean))].sort(),
+    belts: [...new Set(rows.filter((r) => db.isKarateDiscipline(r.discipline || r.style)).map((r) => r.belt).filter(Boolean))].sort(),
     disciplines: disc ? [disc] : db.all("SELECT DISTINCT COALESCE(discipline, style) AS d FROM users WHERE verified=1 AND role='member' AND COALESCE(discipline, style) IS NOT NULL AND COALESCE(discipline, style) != '' ORDER BY d").map((r) => r.d)
   });
 });
@@ -787,7 +788,7 @@ app.get('/api/attendance', (ctx) => {
       full_name: m.full_name,
       username: m.username,
       discipline: m.discipline || m.style || '',
-      belt: m.belt || '',
+      belt: db.isKarateDiscipline(m.discipline || m.style) ? (m.belt || '') : '',
       avatar_color: m.avatar_color,
       has_photo: !!(m.avatar_key || m.avatar_photo),
       photo_updated_at: m.avatar_updated_at || null,
@@ -1273,7 +1274,7 @@ app.get('/api/export/progress', (ctx) => {
         lines.push(csvRow([
           m.full_name,
           m.discipline || m.style || '-',
-          m.belt || '-',
+          db.isKarateDiscipline(m.discipline || m.style) ? (m.belt || '-') : '-',
           year,
           JALALI_MONTHS[r.month - 1] || String(r.month),
           r.month,
@@ -1298,7 +1299,7 @@ app.get('/api/export/progress', (ctx) => {
   const header = ['نام شاگرد', 'کمربند', ...JALALI_MONTHS.map((m) => m + ' ' + year), 'میانگین سال'];
   const lines = [csvRow(header)];
   for (const r of rows) {
-    const cells = [r.member.full_name, r.member.belt || '-'];
+    const cells = [r.member.full_name, db.isKarateDiscipline(r.member.discipline || r.member.style) ? (r.member.belt || '-') : '-'];
     for (let mth = 1; mth <= 12; mth += 1) {
       const p = r.months[mth];
       cells.push(p && p.overall !== null ? String(p.overall) : '-');
@@ -1329,7 +1330,7 @@ app.get('/api/export/members', (ctx) => {
       m.full_name,
       m.username,
       m.discipline || m.style || '-',
-      m.belt || '-',
+      db.isKarateDiscipline(m.discipline || m.style) ? (m.belt || '-') : '-',
       m.phone || '-',
       m.active ? 'فعال' : 'غیرفعال',
       avg,
