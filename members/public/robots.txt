@@ -1,0 +1,12 @@
+User-agent: *
+Allow: /
+Disallow: /panel
+Disallow: /coach
+Disallow: /admin
+Disallow: /api/
+Disallow: /login
+Disallow: /logout
+Disallow: /impersonate
+Disallow: /s/
+
+Sitemap: https://arsalandojo.onrender.com/sitemap.xml

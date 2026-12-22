@@ -482,6 +482,83 @@ body.landing-page .section-label {
   font-weight: 800;
 }
 
+/* ══ FAQ ACCORDION (Clean, Calm Lavender Glass) ══ */
+.faq-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 780px;
+}
+
+.faq-item {
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(124, 58, 237, 0.18);
+  box-shadow: 0 10px 28px rgba(76, 29, 149, 0.08);
+  overflow: hidden;
+  transition: border-color 0.24s ease, box-shadow 0.24s ease, transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.faq-item:hover {
+  border-color: rgba(212, 168, 83, 0.52);
+  transform: translateY(-2px);
+}
+
+.faq-item[open] {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(212, 168, 83, 0.58);
+  box-shadow: 0 14px 36px rgba(76, 29, 149, 0.12);
+}
+
+.faq-item summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 16px 20px;
+  font-size: 15.5px;
+  font-weight: 800;
+  color: #1e1635;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 52px;
+}
+
+.faq-item summary::-webkit-details-marker {
+  display: none;
+}
+
+.faq-item summary::after {
+  content: '+';
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(212, 168, 83, 0.18);
+  color: #8a5e0d;
+  font-size: 18px;
+  font-weight: 700;
+  transition: transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.2s ease;
+}
+
+.faq-item[open] summary::after {
+  transform: rotate(45deg);
+  background: rgba(109, 40, 217, 0.14);
+  color: #6d28d9;
+}
+
+.faq-item p {
+  padding: 0 20px 18px;
+  font-size: 14px;
+  line-height: 1.85;
+  color: #463a5f;
+}
+
 /* ══ MOBILE REFINEMENTS ══ */
 @media (max-width: 640px) {
   body.landing-page .hero {
