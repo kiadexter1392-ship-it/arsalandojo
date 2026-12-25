@@ -26,4 +26,7 @@ app/build/
 *.jks
 *.aab
 release-upload.keystore
-
+out-apks/
+staff-android/app/src/main/res/mipmap-*/
+staff-android/app/src/main/res/drawable/
+staff-android/app/src/main/res/drawable-nodpi/

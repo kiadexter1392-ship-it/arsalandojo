@@ -1,0 +1,131 @@
+name: Build Coach & Admin APKs
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'staff-android/**'
+      - '.github/workflows/android-staff-apk.yml'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'کدام APK ساخته شود؟ (both = هر دو)'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - coach
+          - admin
+      base_url:
+        description: 'آدرس اصلی سایت (HTTPS)'
+        required: false
+        default: 'https://arsalandojo.onrender.com'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-staff-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Accept Android SDK licenses and install SDK 36
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(command -v sdkmanager || ls "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager "$SDK_ROOT"/tools/bin/sdkmanager 2>/dev/null | head -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under $SDK_ROOT"
+            exit 1
+          fi
+          (set +o pipefail; yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true)
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Copy club launcher icons from main app
+        run: |
+          mkdir -p staff-android/app/src/main/res/drawable staff-android/app/src/main/res/drawable-nodpi
+          cp -r app/src/main/res/mipmap-* staff-android/app/src/main/res/
+          cp app/src/main/res/drawable/ic_launcher_background.xml staff-android/app/src/main/res/drawable/
+          cp app/src/main/res/drawable/ic_launcher_foreground.xml staff-android/app/src/main/res/drawable/
+          cp app/src/main/res/drawable-nodpi/ic_arsalan_dojo_logo.jpg staff-android/app/src/main/res/drawable-nodpi/
+
+      - name: Restore signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+              printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > debug.keystore
+            elif [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v -keystore debug.keystore -alias androiddebugkey \
+                -storepass android -keypass android -keyalg RSA -keysize 2048 \
+                -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Build Coach APK
+        if: github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'coach'
+        env:
+          RAW_BASE_URL: ${{ inputs.base_url }}
+        run: |
+          BASE_URL="${RAW_BASE_URL:-https://arsalandojo.onrender.com}"
+          BASE_URL="${BASE_URL%/}"
+          mkdir -p out-apks
+          gradle -p staff-android :app:assembleRelease --no-daemon \
+            -PstaffAppId="com.aistudio.arslandojo.coach" \
+            -PstaffAppName="مربی ارسلان دوجو" \
+            -PstaffStartUrl="${BASE_URL}/coach/" \
+            -PstaffAccentHex="#6D28D9" \
+            -PstaffKeystorePath="$GITHUB_WORKSPACE/debug.keystore"
+          cp staff-android/app/build/outputs/apk/release/app-release.apk out-apks/arsalan-dojo-coach.apk
+
+      - name: Build Admin APK
+        if: github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'admin'
+        env:
+          RAW_BASE_URL: ${{ inputs.base_url }}
+        run: |
+          BASE_URL="${RAW_BASE_URL:-https://arsalandojo.onrender.com}"
+          BASE_URL="${BASE_URL%/}"
+          mkdir -p out-apks
+          gradle -p staff-android :app:assembleRelease --no-daemon \
+            -PstaffAppId="com.aistudio.arslandojo.admin" \
+            -PstaffAppName="مدیریت ارسلان دوجو" \
+            -PstaffStartUrl="${BASE_URL}/admin/" \
+            -PstaffAccentHex="#4C1D95" \
+            -PstaffKeystorePath="$GITHUB_WORKSPACE/debug.keystore"
+          cp staff-android/app/build/outputs/apk/release/app-release.apk out-apks/arsalan-dojo-admin.apk
+
+      - name: Upload Coach APK artifact
+        if: github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'coach'
+        uses: actions/upload-artifact@v4
+        with:
+          name: arsalan-dojo-coach-apk
+          path: out-apks/arsalan-dojo-coach.apk
+          if-no-files-found: error
+
+      - name: Upload Admin APK artifact
+        if: github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'admin'
+        uses: actions/upload-artifact@v4
+        with:
+          name: arsalan-dojo-admin-apk
+          path: out-apks/arsalan-dojo-admin.apk
+          if-no-files-found: error

@@ -58,13 +58,18 @@ import com.example.auth.authStateFlow
 import com.example.auth.requestGoogleIdTokenForPortal
 import com.example.auth.signOut
 import com.example.data.DojoCloudRepository
+import com.example.data.PushUpAiAnalyzer
+import com.example.data.PushUpRepository
 import com.example.ui.screens.AuthCardContent
 import com.example.ui.screens.DojoPortalScreen
 import com.example.ui.screens.ProgressDashboardScreen
+import com.example.ui.screens.PushUpArenaScreen
 import com.example.ui.theme.ArslanDojoTheme
 import com.example.ui.theme.DojoGold
 import com.example.ui.theme.DojoInk
 import com.example.ui.viewmodel.ProgressViewModel
+import com.example.ui.viewmodel.PushUpArenaViewModel
+import com.example.util.configureAppCheck
 import com.example.util.isCurrentlyConnected
 import com.example.util.observeConnectivity
 import com.google.firebase.auth.FirebaseAuth
@@ -78,9 +83,14 @@ object PortalRoute
 @Serializable
 object ProgressDashboardRoute
 
+@Serializable
+object PushUpArenaRoute
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Configure App Check with launch intent before setContent, ViewModels, or Firebase calls.
+        configureAppCheck(this, intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
@@ -117,6 +127,7 @@ private fun AppNavigation() {
     var portalGoogleTokenTick by remember { mutableIntStateOf(0) }
     var showAuthSheet by rememberSaveable { mutableStateOf(false) }
     var openProgressAfterSignIn by rememberSaveable { mutableStateOf(false) }
+    var openArenaAfterSignIn by rememberSaveable { mutableStateOf(false) }
     var reloadSignal by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
@@ -166,6 +177,31 @@ private fun AppNavigation() {
         null
     }
 
+    val arenaViewModel: PushUpArenaViewModel? = if (user != null) {
+        viewModel(
+            key = "arena_${user.uid}",
+            factory = viewModelFactory {
+                initializer {
+                    val app = checkNotNull(this[APPLICATION_KEY]) {
+                        "APPLICATION_KEY missing from CreationExtras"
+                    }
+                    val databaseId = app.getString(R.string.firestore_database_id)
+                    val db = FirebaseFirestore.getInstance(databaseId)
+                    PushUpArenaViewModel(
+                        repository = PushUpRepository(db = db),
+                        aiAnalyzer = PushUpAiAnalyzer(),
+                        currentUserId = user.uid,
+                        currentUserDisplayName = user.displayName
+                            ?.takeIf { it.isNotBlank() }
+                            ?: user.email?.substringBefore("@").orEmpty()
+                    )
+                }
+            }
+        )
+    } else {
+        null
+    }
+
     var previousConnected by remember { mutableStateOf<Boolean?>(null) }
 
     LaunchedEffect(isConnected) {
@@ -199,6 +235,9 @@ private fun AppNavigation() {
             if (openProgressAfterSignIn) {
                 openProgressAfterSignIn = false
                 navController.navigate(ProgressDashboardRoute) { launchSingleTop = true }
+            } else if (openArenaAfterSignIn) {
+                openArenaAfterSignIn = false
+                navController.navigate(PushUpArenaRoute) { launchSingleTop = true }
             }
         }
     }
@@ -216,6 +255,28 @@ private fun AppNavigation() {
 
     LaunchedEffect(progressViewModel) {
         val vm = progressViewModel ?: return@LaunchedEffect
+        vm.infoEvents.collect { message ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(
+                message = message,
+                duration = SnackbarDuration.Short
+            )
+        }
+    }
+
+    LaunchedEffect(arenaViewModel) {
+        val vm = arenaViewModel ?: return@LaunchedEffect
+        vm.errorEvents.collect { message ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(
+                message = message,
+                duration = SnackbarDuration.Long
+            )
+        }
+    }
+
+    LaunchedEffect(arenaViewModel) {
+        val vm = arenaViewModel ?: return@LaunchedEffect
         vm.infoEvents.collect { message ->
             snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(
@@ -266,6 +327,7 @@ private fun AppNavigation() {
 
     fun handleSignOut() {
         openProgressAfterSignIn = false
+        openArenaAfterSignIn = false
         signOut(
             credentialManager = credentialManager,
             scope = scope,
@@ -328,7 +390,20 @@ private fun AppNavigation() {
                                 }
                             } else {
                                 googleAuthError = null
+                                openArenaAfterSignIn = false
                                 openProgressAfterSignIn = true
+                                showAuthSheet = true
+                            }
+                        },
+                        onOpenPushUpArena = {
+                            if (user != null) {
+                                navController.navigate(PushUpArenaRoute) {
+                                    launchSingleTop = true
+                                }
+                            } else {
+                                googleAuthError = null
+                                openProgressAfterSignIn = false
+                                openArenaAfterSignIn = true
                                 showAuthSheet = true
                             }
                         },
@@ -360,6 +435,19 @@ private fun AppNavigation() {
                         }
                     }
                 }
+                composable<PushUpArenaRoute> {
+                    val vm = arenaViewModel
+                    if (vm != null && user != null) {
+                        PushUpArenaScreen(
+                            viewModel = vm,
+                            onBack = { navController.popBackStack() }
+                        )
+                    } else {
+                        LaunchedEffect(Unit) {
+                            navController.popBackStack(PortalRoute, inclusive = false)
+                        }
+                    }
+                }
             }
         }
     }
@@ -370,6 +458,7 @@ private fun AppNavigation() {
             onDismissRequest = {
                 showAuthSheet = false
                 openProgressAfterSignIn = false
+                openArenaAfterSignIn = false
                 googleAuthError = null
             },
             sheetState = sheetState,
@@ -383,7 +472,10 @@ private fun AppNavigation() {
             ) {
                 AuthCardContent(
                     isCheckingAutoSignIn = isCheckingAutoSignIn,
-                    subtitle = stringResource(R.string.auth_portal_sheet_subtitle),
+                    subtitle = stringResource(
+                        if (openArenaAfterSignIn) R.string.arena_auth_sheet_subtitle
+                        else R.string.auth_portal_sheet_subtitle
+                    ),
                     externalErrorMessage = googleAuthError,
                     onAuthSuccess = {
                         showAuthSheet = false

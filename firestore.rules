@@ -12,6 +12,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidMonthKey(monthKey) {
+      return monthKey is string && monthKey.size() == 7 && monthKey.matches('^\\d{4}-\\d{2}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -65,6 +69,57 @@ service cloud.firestore {
              data.weightTenthsKg is int && (data.weightTenthsKg == 0 || (data.weightTenthsKg >= 200 && data.weightTenthsKg <= 3000)) &&
              data.sessionDateIso is string && data.sessionDateIso.size() == 10 && data.sessionDateIso.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
              data.notes is string && data.notes.size() <= 500;
+    }
+
+    function isValidPushUpMode(mode) {
+      return mode is string && mode in ['CAMERA_AI', 'SENSOR', 'MANUAL'];
+    }
+
+    function isValidPushUpSession(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             isValidMonthKey(data.monthKey) &&
+             data.reps is int && data.reps >= 1 && data.reps <= 2000 &&
+             data.rawReps is int && data.rawReps >= 0 && data.rawReps <= 2000 &&
+             data.aiVerified is bool &&
+             isValidPushUpMode(data.mode) &&
+             data.durationSeconds is int && data.durationSeconds >= 1 && data.durationSeconds <= 3600 &&
+             data.formScore is int && data.formScore >= 0 && data.formScore <= 100 &&
+             data.feedbackFa is string && data.feedbackFa.size() <= 600 &&
+             data.duelId is string && data.duelId.size() <= 128;
+    }
+
+    function isValidLeaderboardEntry(data, monthKey, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+             isValidMonthKey(data.monthKey) && data.monthKey == monthKey &&
+             data.totalReps is int && data.totalReps >= 1 && data.totalReps <= 100000 &&
+             data.bestSetReps is int && data.bestSetReps >= 1 && data.bestSetReps <= 2000 &&
+             data.sessionsCount is int && data.sessionsCount >= 1 && data.sessionsCount <= 5000 &&
+             data.aiVerifiedReps is int && data.aiVerifiedReps >= 0 && data.aiVerifiedReps <= data.totalReps &&
+             data.aiVerifiedSessions is int && data.aiVerifiedSessions >= 0 && data.aiVerifiedSessions <= data.sessionsCount &&
+             data.bestFormScore is int && data.bestFormScore >= 0 && data.bestFormScore <= 100 &&
+             isValidPushUpMode(data.lastMode);
+    }
+
+    function expectedDuelWinner(cId, cReps, oId, oReps) {
+      return cReps > oReps ? cId : (oReps > cReps ? oId : 'DRAW');
+    }
+
+    function hasExactDuelKeys(data) {
+      return data.keys().hasAll([
+               'monthKey', 'status', 'targetSeconds', 'creatorId', 'creatorName',
+               'creatorReps', 'creatorVerified', 'creatorFormScore', 'creatorSubmitted',
+               'opponentId', 'opponentName', 'opponentReps', 'opponentVerified',
+               'opponentFormScore', 'opponentSubmitted', 'winnerId', 'memberUids',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'monthKey', 'status', 'targetSeconds', 'creatorId', 'creatorName',
+               'creatorReps', 'creatorVerified', 'creatorFormScore', 'creatorSubmitted',
+               'opponentId', 'opponentName', 'opponentReps', 'opponentVerified',
+               'opponentFormScore', 'opponentSubmitted', 'winnerId', 'memberUids',
+               'createdAt', 'updatedAt'
+             ]);
     }
 
     // User profile & persisted dietary preferences (strictly owner-isolated, never deleted)
@@ -132,7 +187,6 @@ service cloud.firestore {
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                          isValidMealPlan(incoming(), userId);
 
-        // Immutable permanent meal plan history: nothing is ever overwritten or deleted
         allow update: if false;
         allow delete: if false;
       }
@@ -158,10 +212,199 @@ service cloud.firestore {
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                          isValidProgressLog(incoming(), userId);
 
-        // Immutable permanent progress history: nothing is ever overwritten or deleted
         allow update: if false;
         allow delete: if false;
       }
+
+      // Saved push-up mini-game session logs (append-only, owner-isolated, never deleted)
+      match /pushupSessions/{sessionId} {
+        allow get: if isOwner(userId) && isValidId(sessionId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'monthKey', 'reps', 'rawReps', 'aiVerified',
+                           'mode', 'durationSeconds', 'formScore', 'feedbackFa',
+                           'duelId', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'monthKey', 'reps', 'rawReps', 'aiVerified',
+                           'mode', 'durationSeconds', 'formScore', 'feedbackFa',
+                           'duelId', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidPushUpSession(incoming(), userId);
+
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // Monthly overall push-up leaderboard (readable by all signed-in athletes, owner monotonic write)
+    match /pushupLeaderboards/{monthKey}/entries/{userId} {
+      allow get: if isSignedIn() && isValidMonthKey(monthKey) && isValidId(userId);
+      allow list: if isSignedIn() && isValidMonthKey(monthKey);
+
+      allow create: if isOwner(userId) &&
+                       isValidMonthKey(monthKey) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'monthKey', 'totalReps', 'bestSetReps',
+                         'sessionsCount', 'aiVerifiedReps', 'aiVerifiedSessions',
+                         'bestFormScore', 'lastMode', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'monthKey', 'totalReps', 'bestSetReps',
+                         'sessionsCount', 'aiVerifiedReps', 'aiVerifiedSessions',
+                         'bestFormScore', 'lastMode', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidLeaderboardEntry(incoming(), monthKey, userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidMonthKey(monthKey) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'monthKey', 'totalReps', 'bestSetReps',
+                         'sessionsCount', 'aiVerifiedReps', 'aiVerifiedSessions',
+                         'bestFormScore', 'lastMode', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().userId == existing().userId &&
+                       incoming().monthKey == existing().monthKey &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidLeaderboardEntry(incoming(), monthKey, userId) &&
+                       incoming().totalReps >= existing().totalReps &&
+                       incoming().bestSetReps >= existing().bestSetReps &&
+                       incoming().sessionsCount >= existing().sessionsCount &&
+                       incoming().aiVerifiedReps >= existing().aiVerifiedReps &&
+                       incoming().aiVerifiedSessions >= existing().aiVerifiedSessions &&
+                       incoming().bestFormScore >= existing().bestFormScore;
+
+      allow delete: if false;
+    }
+
+    // 1v1 competitive push-up duels
+    match /pushupDuels/{duelId} {
+      allow get: if isSignedIn() && isValidId(duelId) &&
+                    (existing().status == 'OPEN' || request.auth.uid in existing().memberUids);
+
+      allow list: if isSignedIn() &&
+                     (resource.data.status == 'OPEN' || request.auth.uid in resource.data.memberUids);
+
+      allow create: if isSignedIn() &&
+                       isValidId(duelId) &&
+                       hasExactDuelKeys(incoming()) &&
+                       isValidMonthKey(incoming().monthKey) &&
+                       incoming().status == 'OPEN' &&
+                       incoming().targetSeconds in [30, 60, 120] &&
+                       incoming().creatorId == request.auth.uid &&
+                       incoming().creatorName is string && incoming().creatorName.size() >= 1 && incoming().creatorName.size() <= 120 &&
+                       incoming().creatorVerified is bool &&
+                       incoming().creatorFormScore is int && incoming().creatorFormScore >= 0 && incoming().creatorFormScore <= 100 &&
+                       incoming().creatorSubmitted is bool &&
+                       (
+                         (incoming().creatorSubmitted == false && incoming().creatorReps == 0 && incoming().creatorVerified == false && incoming().creatorFormScore == 0) ||
+                         (incoming().creatorSubmitted == true && incoming().creatorReps is int && incoming().creatorReps >= 1 && incoming().creatorReps <= 2000)
+                       ) &&
+                       incoming().opponentId == '' &&
+                       incoming().opponentName == '' &&
+                       incoming().opponentReps == 0 &&
+                       incoming().opponentVerified == false &&
+                       incoming().opponentFormScore == 0 &&
+                       incoming().opponentSubmitted == false &&
+                       incoming().winnerId == '' &&
+                       incoming().memberUids is list && incoming().memberUids.size() == 1 && incoming().memberUids[0] == request.auth.uid &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isSignedIn() &&
+                       isValidId(duelId) &&
+                       hasExactDuelKeys(incoming()) &&
+                       incoming().monthKey == existing().monthKey &&
+                       incoming().targetSeconds == existing().targetSeconds &&
+                       incoming().creatorId == existing().creatorId &&
+                       incoming().creatorName == existing().creatorName &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         // Branch 1: Opponent accepts an OPEN duel
+                         (
+                           existing().status == 'OPEN' &&
+                           request.auth.uid != existing().creatorId &&
+                           incoming().status == 'ACTIVE' &&
+                           incoming().opponentId == request.auth.uid &&
+                           incoming().opponentName is string && incoming().opponentName.size() >= 1 && incoming().opponentName.size() <= 120 &&
+                           incoming().opponentReps == 0 &&
+                           incoming().opponentVerified == false &&
+                           incoming().opponentFormScore == 0 &&
+                           incoming().opponentSubmitted == false &&
+                           incoming().winnerId == '' &&
+                           incoming().memberUids is list && incoming().memberUids.size() == 2 &&
+                           existing().creatorId in incoming().memberUids &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().creatorReps == existing().creatorReps &&
+                           incoming().creatorVerified == existing().creatorVerified &&
+                           incoming().creatorFormScore == existing().creatorFormScore &&
+                           incoming().creatorSubmitted == existing().creatorSubmitted
+                         ) ||
+                         // Branch 2: Creator submits their reps (OPEN or ACTIVE)
+                         (
+                           existing().status in ['OPEN', 'ACTIVE'] &&
+                           existing().creatorSubmitted == false &&
+                           request.auth.uid == existing().creatorId &&
+                           incoming().creatorSubmitted == true &&
+                           incoming().creatorReps is int && incoming().creatorReps >= 1 && incoming().creatorReps <= 2000 &&
+                           incoming().creatorVerified is bool &&
+                           incoming().creatorFormScore is int && incoming().creatorFormScore >= 0 && incoming().creatorFormScore <= 100 &&
+                           incoming().opponentId == existing().opponentId &&
+                           incoming().opponentName == existing().opponentName &&
+                           incoming().opponentReps == existing().opponentReps &&
+                           incoming().opponentVerified == existing().opponentVerified &&
+                           incoming().opponentFormScore == existing().opponentFormScore &&
+                           incoming().opponentSubmitted == existing().opponentSubmitted &&
+                           incoming().memberUids == existing().memberUids &&
+                           (
+                             (existing().opponentSubmitted == false && incoming().status == existing().status && incoming().winnerId == '') ||
+                             (existing().opponentSubmitted == true && incoming().status == 'COMPLETED' &&
+                              incoming().winnerId == expectedDuelWinner(existing().creatorId, incoming().creatorReps, existing().opponentId, existing().opponentReps))
+                           )
+                         ) ||
+                         // Branch 3: Opponent submits their reps (ACTIVE)
+                         (
+                           existing().status == 'ACTIVE' &&
+                           existing().opponentSubmitted == false &&
+                           request.auth.uid == existing().opponentId &&
+                           incoming().opponentSubmitted == true &&
+                           incoming().opponentReps is int && incoming().opponentReps >= 1 && incoming().opponentReps <= 2000 &&
+                           incoming().opponentVerified is bool &&
+                           incoming().opponentFormScore is int && incoming().opponentFormScore >= 0 && incoming().opponentFormScore <= 100 &&
+                           incoming().opponentName == existing().opponentName &&
+                           incoming().creatorReps == existing().creatorReps &&
+                           incoming().creatorVerified == existing().creatorVerified &&
+                           incoming().creatorFormScore == existing().creatorFormScore &&
+                           incoming().creatorSubmitted == existing().creatorSubmitted &&
+                           incoming().opponentId == existing().opponentId &&
+                           incoming().memberUids == existing().memberUids &&
+                           (
+                             (existing().creatorSubmitted == false && incoming().status == 'ACTIVE' && incoming().winnerId == '') ||
+                             (existing().creatorSubmitted == true && incoming().status == 'COMPLETED' &&
+                              incoming().winnerId == expectedDuelWinner(existing().creatorId, existing().creatorReps, existing().opponentId, incoming().opponentReps))
+                           )
+                         ) ||
+                         // Branch 4: Creator cancels an OPEN duel
+                         (
+                           existing().status == 'OPEN' &&
+                           request.auth.uid == existing().creatorId &&
+                           incoming().status == 'CANCELLED' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if false;
     }
   }
 }

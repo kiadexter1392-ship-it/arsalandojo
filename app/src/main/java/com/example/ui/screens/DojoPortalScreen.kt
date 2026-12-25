@@ -57,6 +57,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -1246,6 +1247,7 @@ fun DojoPortalScreen(
     onPortalGoogleTokenConsumed: () -> Unit = {},
     onGoogleSignInClick: () -> Unit = {},
     onOpenProgressDashboard: () -> Unit = {},
+    onOpenPushUpArena: () -> Unit = {},
     onToast: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -1742,7 +1744,7 @@ fun DojoPortalScreen(
         }
 
         AnimatedVisibility(
-            visible = (isAuthenticated || isGoogleSignedIn) && !hasLoadError,
+            visible = !hasLoadError,
             enter = fadeIn(tween(220)) + scaleIn(initialScale = 0.92f, animationSpec = tween(220)),
             exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.92f, animationSpec = tween(180)),
             modifier = Modifier
@@ -1750,31 +1752,67 @@ fun DojoPortalScreen(
                 .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
         ) {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                Surface(
-                    onClick = onOpenProgressDashboard,
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("open_progress_dashboard_btn"),
-                    shape = RoundedCornerShape(24.dp),
-                    color = DojoPurpleRoyal,
-                    contentColor = Color.White,
-                    shadowElevation = 8.dp,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Surface(
+                        onClick = onOpenPushUpArena,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("open_pushup_arena_btn"),
+                        shape = RoundedCornerShape(24.dp),
+                        color = DojoGold,
+                        contentColor = DojoInk,
+                        shadowElevation = 8.dp,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f))
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ShowChart,
-                            contentDescription = stringResource(R.string.progress_fab_label),
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.progress_fab_label),
-                            style = MaterialTheme.typography.labelLarge
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FitnessCenter,
+                                contentDescription = stringResource(R.string.arena_fab_label),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.arena_fab_label),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (isAuthenticated || isGoogleSignedIn) {
+                        Surface(
+                            onClick = onOpenProgressDashboard,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("open_progress_dashboard_btn"),
+                            shape = RoundedCornerShape(24.dp),
+                            color = DojoPurpleRoyal,
+                            contentColor = Color.White,
+                            shadowElevation = 8.dp,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ShowChart,
+                                    contentDescription = stringResource(R.string.progress_fab_label),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.progress_fab_label),
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
                     }
                 }
             }

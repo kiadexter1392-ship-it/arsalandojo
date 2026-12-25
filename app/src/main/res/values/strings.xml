@@ -59,4 +59,11 @@
     <string name="progress_validation_title">لطفاً عنوان تمرین یا دستاورد را وارد کنید.</string>
     <string name="progress_saved_success">گزارش پیشرفت شما برای همیشه در سرور ثبت شد.</string>
     <string name="progress_save_error">خطا در ثبت گزارش پیشرفت روی سرور. لطفاً دوباره تلاش کنید.</string>
+    <string name="arena_fab_label">مسابقه شنا</string>
+    <string name="arena_title">آرنا مسابقه شنا</string>
+    <string name="arena_subtitle">شمارش هوشمند، لیدربرد ماهانه و دوئل ۱ به ۱</string>
+    <string name="arena_auth_sheet_subtitle">برای شرکت در مسابقه شنا، ثبت رکورد ماهانه، دوئل ۱ به ۱ و بررسی حرکت با هوش مصنوعی جمنای با گوگل وارد شوید.</string>
+    <string name="arena_camera_permission_title">دسترسی دوربین برای شمارش هوشمند</string>
+    <string name="arena_camera_permission_body">برای تشخیص خودکار حرکت شنا و ارسال فریم‌ها به هوش مصنوعی جمنای، دسترسی دوربین لازم است.</string>
+    <string name="arena_camera_permission_btn">فعال‌سازی دوربین</string>
 </resources>

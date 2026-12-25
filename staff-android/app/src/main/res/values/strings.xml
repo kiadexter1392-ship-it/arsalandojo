@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="error_title">اتصال به سرور برقرار نشد</string>
+    <string name="error_body">لطفاً اتصال اینترنت خود را بررسی کنید و دوباره تلاش نمایید. اگر سرور در حال راه‌اندازی است، چند لحظه صبر کنید.</string>
+    <string name="action_retry">تلاش مجدد</string>
+    <string name="error_download">خطا در دریافت فایل خروجی</string>
+    <string name="error_open_link">برنامه‌ای برای باز کردن این لینک یافت نشد</string>
+    <string name="error_print">امکان چاپ در این دستگاه وجود ندارد</string>
+</resources>

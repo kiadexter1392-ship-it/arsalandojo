@@ -435,3 +435,320 @@ test("Owner can create and list progressLogs (even empty), validates bounds, rej
       .delete()
   );
 });
+
+const MONTH_KEY = "1405-10";
+
+function validPushUpSessionPayload(uid, ts, overrides = {}) {
+  return {
+    userId: uid,
+    monthKey: MONTH_KEY,
+    reps: 25,
+    rawReps: 26,
+    aiVerified: true,
+    mode: "CAMERA_AI",
+    durationSeconds: 60,
+    formScore: 91,
+    feedbackFa: "عمق حرکت عالی و کمر صاف بود.",
+    duelId: "",
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
+  };
+}
+
+function validLeaderboardPayload(uid, ts, overrides = {}) {
+  return {
+    userId: uid,
+    displayName: "علی ارسلانی",
+    monthKey: MONTH_KEY,
+    totalReps: 25,
+    bestSetReps: 25,
+    sessionsCount: 1,
+    aiVerifiedReps: 25,
+    aiVerifiedSessions: 1,
+    bestFormScore: 91,
+    lastMode: "CAMERA_AI",
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
+  };
+}
+
+function validOpenDuelPayload(creatorId, ts, overrides = {}) {
+  return {
+    monthKey: MONTH_KEY,
+    status: "OPEN",
+    targetSeconds: 60,
+    creatorId,
+    creatorName: "علی",
+    creatorReps: 0,
+    creatorVerified: false,
+    creatorFormScore: 0,
+    creatorSubmitted: false,
+    opponentId: "",
+    opponentName: "",
+    opponentReps: 0,
+    opponentVerified: false,
+    opponentFormScore: 0,
+    opponentSubmitted: false,
+    winnerId: "",
+    memberUids: [creatorId],
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
+  };
+}
+
+test("Push-up sessions: owner-only, immutable, rejects bad fields and cross-user access", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const ts = new Date(Date.now() - 4000);
+
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("pushupSessions").get()
+  );
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pushupSessions")
+      .orderBy("createdAt", "desc")
+      .limit(50)
+      .get()
+  );
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pushupSessions")
+      .doc("sess_1")
+      .set(validPushUpSessionPayload(ALICE_UID, ts))
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pushupSessions")
+      .doc("sess_1")
+      .get()
+  );
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pushupSessions")
+      .doc("sess_1")
+      .update({ reps: 99 })
+  );
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pushupSessions")
+      .doc("sess_1")
+      .delete()
+  );
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pushupSessions")
+      .doc("sess_bad")
+      .set(validPushUpSessionPayload(ALICE_UID, ts, { mode: "CHEAT" }))
+  );
+});
+
+test("Monthly leaderboard: readable by signed-in users, monotonic owner updates, blocks tampering", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const created = new Date(Date.now() - 8000);
+  const later = new Date(Date.now() - 2000);
+
+  const lbPath = () =>
+    aliceDb.collection("pushupLeaderboards").doc(MONTH_KEY).collection("entries");
+
+  // Unauthenticated blocked
+  await assertFails(
+    unauthDb.collection("pushupLeaderboards").doc(MONTH_KEY).collection("entries").get()
+  );
+
+  // Alice creates her monthly entry
+  await assertSucceeds(lbPath().doc(ALICE_UID).set(validLeaderboardPayload(ALICE_UID, created)));
+
+  // Bob can read leaderboard & query ordered by totalReps
+  await assertSucceeds(
+    bobDb
+      .collection("pushupLeaderboards")
+      .doc(MONTH_KEY)
+      .collection("entries")
+      .orderBy("totalReps", "desc")
+      .limit(100)
+      .get()
+  );
+
+  // Bob cannot overwrite Alice's entry
+  await assertFails(
+    bobDb
+      .collection("pushupLeaderboards")
+      .doc(MONTH_KEY)
+      .collection("entries")
+      .doc(ALICE_UID)
+      .update({ totalReps: 999, updatedAt: later })
+  );
+
+  // Alice can monotonically increment her score
+  await assertSucceeds(
+    lbPath().doc(ALICE_UID).update({
+      totalReps: 55,
+      bestSetReps: 30,
+      sessionsCount: 2,
+      aiVerifiedReps: 55,
+      aiVerifiedSessions: 2,
+      bestFormScore: 95,
+      lastMode: "CAMERA_AI",
+      updatedAt: later,
+    })
+  );
+
+  // Alice cannot decrement totalReps or delete
+  await assertFails(lbPath().doc(ALICE_UID).update({ totalReps: 10, updatedAt: later }));
+  await assertFails(lbPath().doc(ALICE_UID).delete());
+});
+
+test("1v1 duels: full lifecycle create -> join -> submit both -> completed winner & security checks", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext("charlie_uid_789").firestore();
+  const t1 = new Date(Date.now() - 10000);
+  const t2 = new Date(Date.now() - 8000);
+  const t3 = new Date(Date.now() - 6000);
+  const t4 = new Date(Date.now() - 4000);
+
+  const duelRefAlice = aliceDb.collection("pushupDuels").doc("duel_1");
+  const duelRefBob = bobDb.collection("pushupDuels").doc("duel_1");
+
+  // Alice creates an OPEN 60s duel
+  await assertSucceeds(duelRefAlice.set(validOpenDuelPayload(ALICE_UID, t1)));
+
+  // Open duels query succeeds for Bob
+  await assertSucceeds(
+    bobDb.collection("pushupDuels").where("status", "==", "OPEN").limit(50).get()
+  );
+
+  // Alice cannot join her own duel
+  await assertFails(
+    duelRefAlice.update({
+      status: "ACTIVE",
+      opponentId: ALICE_UID,
+      opponentName: "علی",
+      memberUids: [ALICE_UID, ALICE_UID],
+      updatedAt: t2,
+    })
+  );
+
+  // Bob joins the duel
+  await assertSucceeds(
+    duelRefBob.update({
+      status: "ACTIVE",
+      opponentId: BOB_UID,
+      opponentName: "بابک",
+      memberUids: [ALICE_UID, BOB_UID],
+      updatedAt: t2,
+    })
+  );
+
+  // Member query succeeds for both
+  await assertSucceeds(
+    bobDb
+      .collection("pushupDuels")
+      .where("memberUids", "array-contains", BOB_UID)
+      .limit(50)
+      .get()
+  );
+
+  // Non-member Charlie cannot read active duel
+  await assertFails(charlieDb.collection("pushupDuels").doc("duel_1").get());
+
+  // Bob cannot submit Alice's reps
+  await assertFails(
+    duelRefBob.update({
+      creatorReps: 1,
+      creatorSubmitted: true,
+      updatedAt: t3,
+    })
+  );
+
+  // Alice submits 28 verified reps (Bob not yet submitted -> stays ACTIVE)
+  await assertSucceeds(
+    duelRefAlice.update({
+      creatorReps: 28,
+      creatorVerified: true,
+      creatorFormScore: 89,
+      creatorSubmitted: true,
+      updatedAt: t3,
+    })
+  );
+
+  // Bob tries to cheat winnerId while Alice won -> rejected!
+  await assertFails(
+    duelRefBob.update({
+      opponentReps: 20,
+      opponentVerified: false,
+      opponentFormScore: 0,
+      opponentSubmitted: true,
+      status: "COMPLETED",
+      winnerId: BOB_UID,
+      updatedAt: t4,
+    })
+  );
+
+  // Bob submits 32 reps -> COMPLETED with Bob as winner
+  await assertSucceeds(
+    duelRefBob.update({
+      opponentReps: 32,
+      opponentVerified: true,
+      opponentFormScore: 93,
+      opponentSubmitted: true,
+      status: "COMPLETED",
+      winnerId: BOB_UID,
+      updatedAt: t4,
+    })
+  );
+
+  // Duel cannot be deleted or modified after completion
+  await assertFails(duelRefAlice.delete());
+  await assertFails(
+    duelRefAlice.update({ creatorReps: 99, updatedAt: new Date(Date.now() - 1000) })
+  );
+});
+
+test("1v1 duel: creator can post with initial score and another user can cancel only OPEN own duel", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const t1 = new Date(Date.now() - 6000);
+  const t2 = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    aliceDb
+      .collection("pushupDuels")
+      .doc("duel_cancel")
+      .set(validOpenDuelPayload(ALICE_UID, t1))
+  );
+  // Bob cannot cancel Alice's duel
+  await assertFails(
+    bobDb
+      .collection("pushupDuels")
+      .doc("duel_cancel")
+      .update({ status: "CANCELLED", updatedAt: t2 })
+  );
+  // Alice cancels her OPEN duel
+  await assertSucceeds(
+    aliceDb
+      .collection("pushupDuels")
+      .doc("duel_cancel")
+      .update({ status: "CANCELLED", updatedAt: t2 })
+  );
+});
+

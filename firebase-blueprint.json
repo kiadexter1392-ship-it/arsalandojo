@@ -5,69 +5,22 @@
       "description": "Authenticated user identity and persisted nutrition/dojo preferences stored permanently per user across devices.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "Firebase Auth UID of the owner."
-        },
-        "displayName": {
-          "type": "string",
-          "description": "User display name from Google account."
-        },
-        "email": {
-          "type": "string",
-          "description": "User email address from Google account."
-        },
-        "photoUrl": {
-          "type": "string",
-          "description": "Optional profile avatar URL."
-        },
-        "goal": {
-          "type": "string",
-          "description": "Saved primary nutrition goal."
-        },
-        "mealCount": {
-          "type": "integer",
-          "description": "Saved preferred daily meal count."
-        },
-        "bodyStats": {
-          "type": "string",
-          "description": "Saved body metrics and training schedule."
-        },
-        "preferredFoods": {
-          "type": "string",
-          "description": "Saved preferred or available foods."
-        },
-        "restrictions": {
-          "type": "string",
-          "description": "Saved food restrictions or allergies."
-        },
-        "extraNotes": {
-          "type": "string",
-          "description": "Saved extra nutrition notes."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when profile was created (FieldValue.serverTimestamp())."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when profile was last updated (FieldValue.serverTimestamp())."
-        }
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "User display name from Google account." },
+        "email": { "type": "string", "description": "User email address from Google account." },
+        "photoUrl": { "type": "string", "description": "Optional profile avatar URL." },
+        "goal": { "type": "string", "description": "Saved primary nutrition goal." },
+        "mealCount": { "type": "integer", "description": "Saved preferred daily meal count." },
+        "bodyStats": { "type": "string", "description": "Saved body metrics and training schedule." },
+        "preferredFoods": { "type": "string", "description": "Saved preferred or available foods." },
+        "restrictions": { "type": "string", "description": "Saved food restrictions or allergies." },
+        "extraNotes": { "type": "string", "description": "Saved extra nutrition notes." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "userId",
-        "displayName",
-        "email",
-        "goal",
-        "mealCount",
-        "bodyStats",
-        "preferredFoods",
-        "restrictions",
-        "extraNotes",
-        "createdAt",
-        "updatedAt"
+        "userId", "displayName", "email", "goal", "mealCount", "bodyStats",
+        "preferredFoods", "restrictions", "extraNotes", "createdAt", "updatedAt"
       ]
     },
     "SavedMealItem": {
@@ -85,14 +38,8 @@
         "notes": { "type": "string" }
       },
       "required": [
-        "mealTitle",
-        "timeRange",
-        "foods",
-        "calories",
-        "proteinGrams",
-        "carbsGrams",
-        "fatGrams",
-        "notes"
+        "mealTitle", "timeRange", "foods", "calories",
+        "proteinGrams", "carbsGrams", "fatGrams", "notes"
       ]
     },
     "SavedMealPlan": {
@@ -100,10 +47,7 @@
       "description": "Immutable AI-generated personalized meal plan saved permanently on the server.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "Firebase Auth UID of the owner."
-        },
+        "userId": { "type": "string" },
         "goal": { "type": "string" },
         "mealCount": { "type": "integer" },
         "planTitle": { "type": "string" },
@@ -114,36 +58,14 @@
         "fatTarget": { "type": "string" },
         "hydrationTip": { "type": "string" },
         "coachTip": { "type": "string" },
-        "meals": {
-          "type": "array",
-          "description": "Bounded list (1..10) of SavedMealItem objects."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when plan was saved (FieldValue.serverTimestamp())."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp matching creation (FieldValue.serverTimestamp())."
-        }
+        "meals": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "userId",
-        "goal",
-        "mealCount",
-        "planTitle",
-        "summary",
-        "dailyCalories",
-        "proteinTarget",
-        "carbsTarget",
-        "fatTarget",
-        "hydrationTip",
-        "coachTip",
-        "meals",
-        "createdAt",
-        "updatedAt"
+        "userId", "goal", "mealCount", "planTitle", "summary", "dailyCalories",
+        "proteinTarget", "carbsTarget", "fatTarget", "hydrationTip", "coachTip",
+        "meals", "createdAt", "updatedAt"
       ]
     },
     "WorkoutProgressLog": {
@@ -151,61 +73,100 @@
       "description": "Immutable student workout session and fitness milestone record saved permanently per user.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "Firebase Auth UID of the owner."
-        },
-        "category": {
-          "type": "string",
-          "enum": ["WORKOUT", "MILESTONE"],
-          "description": "Entry type: workout session or fitness milestone."
-        },
-        "title": {
-          "type": "string",
-          "description": "Workout name or milestone label."
-        },
-        "durationMinutes": {
-          "type": "integer",
-          "description": "Session duration in minutes (0..600)."
-        },
-        "readinessScore": {
-          "type": "integer",
-          "description": "Student performance/fitness readiness score (1..100)."
-        },
-        "weightTenthsKg": {
-          "type": "integer",
-          "description": "Optional body weight in tenths of a kilogram (0 means omitted, 200..3000 means 20.0..300.0 kg)."
-        },
-        "sessionDateIso": {
-          "type": "string",
-          "description": "ISO date string (YYYY-MM-DD) when the workout or milestone occurred."
-        },
-        "notes": {
-          "type": "string",
-          "description": "Optional coach or student notes."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when record was created (FieldValue.serverTimestamp())."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp matching creation (FieldValue.serverTimestamp())."
-        }
+        "userId": { "type": "string" },
+        "category": { "type": "string", "enum": ["WORKOUT", "MILESTONE"] },
+        "title": { "type": "string" },
+        "durationMinutes": { "type": "integer" },
+        "readinessScore": { "type": "integer" },
+        "weightTenthsKg": { "type": "integer" },
+        "sessionDateIso": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "userId",
-        "category",
-        "title",
-        "durationMinutes",
-        "readinessScore",
-        "weightTenthsKg",
-        "sessionDateIso",
-        "notes",
-        "createdAt",
-        "updatedAt"
+        "userId", "category", "title", "durationMinutes", "readinessScore",
+        "weightTenthsKg", "sessionDateIso", "notes", "createdAt", "updatedAt"
+      ]
+    },
+    "PushUpSession": {
+      "title": "PushUpSession",
+      "description": "Immutable push-up mini-game session record per user with optional Gemini AI verification and coaching feedback.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "monthKey": { "type": "string", "description": "Jalali month key YYYY-MM." },
+        "reps": { "type": "integer", "description": "Final counted push-ups (1..2000)." },
+        "rawReps": { "type": "integer", "description": "Raw live detector reps before AI verification (0..2000)." },
+        "aiVerified": { "type": "boolean" },
+        "mode": { "type": "string", "enum": ["CAMERA_AI", "SENSOR", "MANUAL"] },
+        "durationSeconds": { "type": "integer" },
+        "formScore": { "type": "integer", "description": "Gemini AI form quality score (0..100)." },
+        "feedbackFa": { "type": "string" },
+        "duelId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "monthKey", "reps", "rawReps", "aiVerified", "mode",
+        "durationSeconds", "formScore", "feedbackFa", "duelId", "createdAt", "updatedAt"
+      ]
+    },
+    "MonthlyPushUpLeaderboardEntry": {
+      "title": "MonthlyPushUpLeaderboardEntry",
+      "description": "Aggregated monthly push-up score for an athlete displayed on the overall leaderboard.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "monthKey": { "type": "string" },
+        "totalReps": { "type": "integer" },
+        "bestSetReps": { "type": "integer" },
+        "sessionsCount": { "type": "integer" },
+        "aiVerifiedReps": { "type": "integer" },
+        "aiVerifiedSessions": { "type": "integer" },
+        "bestFormScore": { "type": "integer" },
+        "lastMode": { "type": "string", "enum": ["CAMERA_AI", "SENSOR", "MANUAL"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "displayName", "monthKey", "totalReps", "bestSetReps",
+        "sessionsCount", "aiVerifiedReps", "aiVerifiedSessions", "bestFormScore",
+        "lastMode", "createdAt", "updatedAt"
+      ]
+    },
+    "PushUpDuel": {
+      "title": "PushUpDuel",
+      "description": "Real-time 1v1 competitive push-up duel between two athletes.",
+      "type": "object",
+      "properties": {
+        "monthKey": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "ACTIVE", "COMPLETED", "CANCELLED"] },
+        "targetSeconds": { "type": "integer", "enum": [30, 60, 120] },
+        "creatorId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "creatorReps": { "type": "integer" },
+        "creatorVerified": { "type": "boolean" },
+        "creatorFormScore": { "type": "integer" },
+        "creatorSubmitted": { "type": "boolean" },
+        "opponentId": { "type": "string" },
+        "opponentName": { "type": "string" },
+        "opponentReps": { "type": "integer" },
+        "opponentVerified": { "type": "boolean" },
+        "opponentFormScore": { "type": "integer" },
+        "opponentSubmitted": { "type": "boolean" },
+        "winnerId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "monthKey", "status", "targetSeconds", "creatorId", "creatorName",
+        "creatorReps", "creatorVerified", "creatorFormScore", "creatorSubmitted",
+        "opponentId", "opponentName", "opponentReps", "opponentVerified",
+        "opponentFormScore", "opponentSubmitted", "winnerId", "memberUids",
+        "createdAt", "updatedAt"
       ]
     }
   },
@@ -221,6 +182,18 @@
     "/users/{userId}/progressLogs/{logId}": {
       "schema": { "$ref": "#/entities/WorkoutProgressLog" },
       "description": "Append-only permanent workout frequency and fitness milestone logs per user (updates and deletions forbidden)."
+    },
+    "/users/{userId}/pushupSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/PushUpSession" },
+      "description": "Append-only push-up mini-game session records per user."
+    },
+    "/pushupLeaderboards/{monthKey}/entries/{userId}": {
+      "schema": { "$ref": "#/entities/MonthlyPushUpLeaderboardEntry" },
+      "description": "Monthly overall push-up leaderboard readable by signed-in users; monotonically updated by each owner."
+    },
+    "/pushupDuels/{duelId}": {
+      "schema": { "$ref": "#/entities/PushUpDuel" },
+      "description": "1v1 competitive push-up duels synced in real time between challenger and opponent."
     }
   }
 }
