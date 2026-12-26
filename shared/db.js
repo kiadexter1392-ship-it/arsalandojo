@@ -273,6 +273,52 @@ CREATE TABLE IF NOT EXISTS tuition_receipts (
   created_at    TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS security_config (
+  key        TEXT PRIMARY KEY,
+  value      TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_totp (
+  user_id         INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  secret_enc      TEXT NOT NULL,
+  enabled         INTEGER NOT NULL DEFAULT 0,
+  recovery_hashes TEXT NOT NULL DEFAULT '[]',
+  last_used_step  INTEGER,
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS security_events (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  event        TEXT NOT NULL,
+  scope        TEXT,
+  user_id      INTEGER,
+  account_mask TEXT,
+  ip           TEXT,
+  route        TEXT,
+  method       TEXT,
+  status       INTEGER,
+  count        INTEGER,
+  reason       TEXT,
+  created_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS totp_challenges (
+  token      TEXT PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  scope      TEXT NOT NULL,
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rate_limits (
+  key      TEXT PRIMARY KEY,
+  count    INTEGER NOT NULL,
+  reset_at INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_progress_user ON progress(user_id, year, month);
 CREATE INDEX IF NOT EXISTS idx_assign_user ON plan_assignments(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, read);
@@ -281,6 +327,10 @@ CREATE INDEX IF NOT EXISTS idx_receipts_user_ym ON tuition_receipts(user_id, yea
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_receipts_status_created ON tuition_receipts(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_rate_limits_reset ON rate_limits(reset_at);
+CREATE INDEX IF NOT EXISTS idx_totp_challenges_expires ON totp_challenges(expires_at);
+CREATE INDEX IF NOT EXISTS idx_security_events_created ON security_events(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_security_events_event ON security_events(event, created_at DESC);
 `);
 
 /* -------- مهاجرت: افزودن ستون discipline در صورت نبود -------- */
@@ -388,7 +438,20 @@ if (!all("PRAGMA table_info('users')").some(c => c.name === 'verified') && get('
    but never treat them as measured statistics until explicitly verified. */
 execWithRetry('BEGIN IMMEDIATE');
 try {
-  if (!all("PRAGMA table_info('sessions')").some(c => c.name === 'impersonated')) db.exec('ALTER TABLE sessions ADD COLUMN impersonated INTEGER NOT NULL DEFAULT 0');
+  const sessCols = new Set(all("PRAGMA table_info('sessions')").map(c => c.name));
+  if (!sessCols.has('impersonated')) db.exec('ALTER TABLE sessions ADD COLUMN impersonated INTEGER NOT NULL DEFAULT 0');
+  if (!sessCols.has('session_id')) db.exec('ALTER TABLE sessions ADD COLUMN session_id TEXT');
+  if (!sessCols.has('user_agent')) db.exec('ALTER TABLE sessions ADD COLUMN user_agent TEXT');
+  if (!sessCols.has('device_label')) db.exec('ALTER TABLE sessions ADD COLUMN device_label TEXT');
+  if (!sessCols.has('ip_hint')) db.exec('ALTER TABLE sessions ADD COLUMN ip_hint TEXT');
+  if (!sessCols.has('last_used_at')) db.exec('ALTER TABLE sessions ADD COLUMN last_used_at TEXT');
+  if (!sessCols.has('reauth_until')) db.exec('ALTER TABLE sessions ADD COLUMN reauth_until INTEGER');
+  const totpCols = new Set(all("PRAGMA table_info('user_totp')").map(c => c.name));
+  if (!totpCols.has('last_used_step')) db.exec('ALTER TABLE user_totp ADD COLUMN last_used_step INTEGER');
+  // Backfill public session_id for any pre-existing session rows so revocation UI works immediately.
+  for (const s of all("SELECT token FROM sessions WHERE session_id IS NULL OR session_id = ''")) {
+    run('UPDATE sessions SET session_id = ? WHERE token = ?', crypto.randomBytes(12).toString('hex'), s.token);
+  }
   for (const table of ['users','progress','plans','plan_assignments','announcements','announcement_reads','activity','notifications','self_reports']) {
     if (!all(`PRAGMA table_info('${table}')`).some(c => c.name === 'verified')) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN verified INTEGER NOT NULL DEFAULT 0`);
@@ -468,6 +531,14 @@ function verifyPassword(password, hash, salt) {
   } catch {
     return false;
   }
+}
+
+const _DUMMY_SALT = crypto.randomBytes(16).toString('hex');
+const _DUMMY_HASH = crypto.scryptSync(crypto.randomBytes(24).toString('hex'), _DUMMY_SALT, 64, { N: 16384, r: 8, p: 1 }).toString('hex');
+function dummyVerifyPassword(password) {
+  const input = typeof password === 'string' && password.length > 0 && password.length <= 512 ? password : 'dummy-password';
+  verifyPassword(input, _DUMMY_HASH, _DUMMY_SALT);
+  return false;
 }
 
 /* --------------------------------- کاربران -------------------------------- */
@@ -891,18 +962,137 @@ function listMembers(query = {}) {
 
 /* --------------------------------- نشست‌ها -------------------------------- */
 
+function maskIpHint(rawIp) {
+  const s = String(rawIp || '').replace(/^::ffff:/i, '').trim();
+  if (!s) return null;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(s)) {
+    const parts = s.split('.');
+    return `${parts[0]}.${parts[1]}.*.*`;
+  }
+  if (s.includes(':')) {
+    const parts = s.split(':').filter(Boolean);
+    return parts.slice(0, 2).join(':') + '::*';
+  }
+  return s.slice(0, 12);
+}
+
+function describeDevice(userAgent) {
+  const ua = String(userAgent || '');
+  if (!ua) return 'مرورگر وب';
+  let osName = 'دستگاه ناشناس';
+  if (/Android/i.test(ua)) osName = 'اندروید';
+  else if (/iPhone/i.test(ua)) osName = 'آیفون';
+  else if (/iPad/i.test(ua)) osName = 'آیپد';
+  else if (/Windows/i.test(ua)) osName = 'ویندوز';
+  else if (/Macintosh|Mac OS X/i.test(ua)) osName = 'مک';
+  else if (/Linux/i.test(ua)) osName = 'لینوکس';
+  let browser = 'مرورگر';
+  if (/Edg\//i.test(ua)) browser = 'اج';
+  else if (/OPR\//i.test(ua)) browser = 'اپرا';
+  else if (/Firefox\//i.test(ua)) browser = 'فایرفاکس';
+  else if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) browser = 'کروم';
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'سافاری';
+  return `${browser} روی ${osName}`;
+}
+
 let _lastSessionPrune = 0;
-function createSession(userId, site, days = 30) {
+function createSession(userId, site, days = 30, meta = {}) {
   const token = crypto.randomBytes(32).toString('hex');
+  const sessionId = crypto.randomBytes(12).toString('hex');
   const ts = now();
   const expires = new Date(Date.now() + days * 864e5).toISOString();
+  const ua = meta && meta.userAgent ? String(meta.userAgent).slice(0, 300) : null;
+  const deviceLabel = describeDevice(ua);
+  const ipHint = meta && meta.ip ? maskIpHint(meta.ip) : null;
   if (Date.now() - _lastSessionPrune > 300000) {
     _lastSessionPrune = Date.now();
     try { run('DELETE FROM sessions WHERE expires_at <= ?', ts); } catch { /* ignore */ }
   }
-  run('INSERT INTO sessions (token, user_id, site, created_at, expires_at) VALUES (?,?,?,?,?)',
-    token, Number(userId), site, ts, expires);
-  return { token, expires };
+  run(
+    `INSERT INTO sessions (token, session_id, user_id, site, user_agent, device_label, ip_hint, created_at, last_used_at, expires_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    token, sessionId, Number(userId), site, ua, deviceLabel, ipHint, ts, ts, expires
+  );
+  return { token, sessionId, expires };
+}
+
+function touchSession(token, site) {
+  if (!token) return;
+  try {
+    const row = get('SELECT last_used_at FROM sessions WHERE token = ? AND site = ?', token, site);
+    if (!row) return;
+    const prevMs = row.last_used_at ? Date.parse(row.last_used_at) : 0;
+    if (!prevMs || Date.now() - prevMs >= 300000) {
+      run('UPDATE sessions SET last_used_at = ? WHERE token = ? AND site = ?', now(), token, site);
+    }
+  } catch { /* ignore */ }
+}
+
+function listUserSessions(userId, site, currentToken) {
+  const ts = now();
+  const rows = all(
+    `SELECT token, session_id, device_label, ip_hint, created_at, last_used_at, expires_at, impersonated
+     FROM sessions
+     WHERE user_id = ? AND site = ? AND expires_at > ?
+     ORDER BY COALESCE(last_used_at, created_at) DESC`,
+    Number(userId), site, ts
+  );
+  return rows.map((r) => {
+    const id = r.session_id || crypto.createHash('sha256').update(r.token).digest('hex').slice(0, 24);
+    if (!r.session_id) {
+      try { run('UPDATE sessions SET session_id = ? WHERE token = ?', id, r.token); } catch { /* ignore */ }
+    }
+    return {
+      id,
+      deviceLabel: r.device_label || 'مرورگر وب',
+      ipHint: r.ip_hint || 'نامشخص',
+      createdAt: r.created_at,
+      lastUsedAt: r.last_used_at || r.created_at,
+      expiresAt: r.expires_at,
+      impersonated: !!r.impersonated,
+      isCurrent: Boolean(currentToken && r.token === currentToken)
+    };
+  });
+}
+
+function revokeUserSessionById(userId, site, sessionId) {
+  const cleanId = String(sessionId || '').trim();
+  if (!/^[a-f0-9]{16,48}$/i.test(cleanId)) return 0;
+  const info = run(
+    'DELETE FROM sessions WHERE user_id = ? AND site = ? AND session_id = ?',
+    Number(userId), site, cleanId
+  );
+  return Number(info && info.changes) || 0;
+}
+
+function revokeOtherSessions(userId, site, keepToken) {
+  if (!keepToken) return 0;
+  const info = run(
+    'DELETE FROM sessions WHERE user_id = ? AND site = ? AND token != ?',
+    Number(userId), site, keepToken
+  );
+  return Number(info && info.changes) || 0;
+}
+
+function markSessionReauth(token, site, ttlMs = 15 * 60 * 1000) {
+  if (!token) return null;
+  const until = Date.now() + ttlMs;
+  const info = run(
+    'UPDATE sessions SET reauth_until = ? WHERE token = ? AND site = ?',
+    until, token, site
+  );
+  return Number(info && info.changes) ? until : null;
+}
+
+function getSessionReauthStatus(token, site) {
+  if (!token) return { valid: false, until: null, remainingSec: 0 };
+  const row = get('SELECT reauth_until FROM sessions WHERE token = ? AND site = ?', token, site);
+  const until = row && row.reauth_until ? Number(row.reauth_until) : 0;
+  const nowMs = Date.now();
+  if (until > nowMs) {
+    return { valid: true, until, remainingSec: Math.ceil((until - nowMs) / 1000) };
+  }
+  return { valid: false, until: null, remainingSec: 0 };
 }
 
 function sessionUser(token, site) {
@@ -1735,6 +1925,77 @@ function revokeApiKey(keyId, userId) {
   run('UPDATE api_keys SET active = 0 WHERE id = ? AND user_id = ?', Number(keyId), Number(userId));
 }
 
+let _lastRatePrune = 0;
+function consumeRateLimit(key, maxAttempts, windowMs) {
+  const safeKey = String(key || '').slice(0, 220);
+  const nowMs = Date.now();
+  if (nowMs - _lastRatePrune > 60000) {
+    _lastRatePrune = nowMs;
+    try { run('DELETE FROM rate_limits WHERE reset_at < ?', nowMs); } catch { /* ignore */ }
+  }
+  const existing = get('SELECT count, reset_at FROM rate_limits WHERE key = ?', safeKey);
+  if (!existing || nowMs > Number(existing.reset_at)) {
+    const resetAt = nowMs + windowMs;
+    run(
+      `INSERT INTO rate_limits (key, count, reset_at) VALUES (?, 1, ?)
+       ON CONFLICT(key) DO UPDATE SET count = 1, reset_at = excluded.reset_at`,
+      safeKey, resetAt
+    );
+    return 1 <= maxAttempts;
+  }
+  const nextCount = Number(existing.count) + 1;
+  run('UPDATE rate_limits SET count = ? WHERE key = ?', nextCount, safeKey);
+  return nextCount <= maxAttempts;
+}
+
+let _lastSecEventPrune = 0;
+function recordSecurityEvent(safe) {
+  if (!safe || typeof safe !== 'object') return;
+  const ts = safe.ts || now();
+  const nowMs = Date.now();
+  if (nowMs - _lastSecEventPrune > 300000) {
+    _lastSecEventPrune = nowMs;
+    try {
+      const cutoff = new Date(nowMs - 30 * 864e5).toISOString();
+      run('DELETE FROM security_events WHERE created_at < ?', cutoff);
+      run('DELETE FROM security_events WHERE id NOT IN (SELECT id FROM security_events ORDER BY id DESC LIMIT 10000)');
+    } catch { /* ignore */ }
+  }
+  run(
+    `INSERT INTO security_events (event, scope, user_id, account_mask, ip, route, method, status, count, reason, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    String(safe.event || 'unknown').slice(0, 64),
+    safe.scope ? String(safe.scope).slice(0, 32) : null,
+    Number.isFinite(Number(safe.userId)) ? Number(safe.userId) : null,
+    safe.account ? String(safe.account).slice(0, 64) : null,
+    safe.ip ? String(safe.ip).slice(0, 64) : null,
+    safe.route ? String(safe.route).slice(0, 160) : null,
+    safe.method ? String(safe.method).slice(0, 12) : null,
+    Number.isFinite(Number(safe.status)) ? Number(safe.status) : null,
+    Number.isFinite(Number(safe.count)) ? Number(safe.count) : null,
+    safe.reason ? String(safe.reason).slice(0, 160) : null,
+    ts
+  );
+}
+
+function listSecurityEvents({ limit = 150, event = '' } = {}) {
+  const safeLimit = Math.max(1, Math.min(300, Number(limit) || 150));
+  const cleanEvent = String(event || '').trim().slice(0, 64);
+  if (cleanEvent) {
+    return all('SELECT * FROM security_events WHERE event = ? ORDER BY id DESC LIMIT ?', cleanEvent, safeLimit);
+  }
+  return all('SELECT * FROM security_events ORDER BY id DESC LIMIT ?', safeLimit);
+}
+
+function securityEventStats() {
+  const since24h = new Date(Date.now() - 864e5).toISOString();
+  const total24h = get('SELECT COUNT(*) AS c FROM security_events WHERE created_at >= ?', since24h).c;
+  const failedLogins24h = get("SELECT COUNT(*) AS c FROM security_events WHERE created_at >= ? AND event IN ('login_failed','login_2fa_failed','login_failed_repeated')", since24h).c;
+  const locked24h = get("SELECT COUNT(*) AS c FROM security_events WHERE created_at >= ? AND event IN ('account_locked','login_blocked_locked')", since24h).c;
+  const blocked24h = get("SELECT COUNT(*) AS c FROM security_events WHERE created_at >= ? AND event IN ('csrf_blocked','rate_limited','honeypot_triggered')", since24h).c;
+  return { total24h, failedLogins24h, locked24h, blocked24h };
+}
+
 function closeDb() {
   try {
     db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
@@ -1747,12 +2008,15 @@ function closeDb() {
 module.exports = {
   db, DB_PATH, DATA_DIR, storage, sleepSync, execWithRetry, closeDb,
   all, get, run, now,
-  hashPassword, verifyPassword,
+  consumeRateLimit,
+  recordSecurityEvent, listSecurityEvents, securityEventStats,
+  hashPassword, verifyPassword, dummyVerifyPassword,
   findByUsername, findByEmail, normalizeEmail, findById, isKarateDiscipline, publicUser, createUser, updateUser, deleteUser, deleteMemberCascade, listMembers,
   getUserInsurance, setUserInsurance,
   getUserPhoto, setUserPhoto,
   ONLINE_WINDOW_MS, isUserOnline, touchUserPresence, clearUserPresence,
-  createSession, sessionUser, renewSession, destroySession, setPassword,
+  createSession, touchSession, listUserSessions, revokeUserSessionById, revokeOtherSessions, markSessionReauth, getSessionReauthStatus,
+  sessionUser, renewSession, destroySession, setPassword,
   createAnnouncement, getAnnouncement, listAnnouncements, announcementsFor,
   markAnnouncementRead, updateAnnouncement, deleteAnnouncement,
   pushNotification, notificationsFor, unreadCount, markNotificationsRead, markNotificationRead,

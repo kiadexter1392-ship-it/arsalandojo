@@ -172,6 +172,8 @@ async function freePort(){const s=net.createServer().listen(0,'127.0.0.1');await
    await req(coach,'/api/academy/dashboard/person/'+m2.id,'GET',undefined,cookieC,200);
    const boxerTmp=db.createUser({username:'boxer-person-tmp',full_name:'شاگرد بوکس موقت',password,discipline:'بوکس'},'member');
    await req(coach,'/api/academy/dashboard/person/'+boxerTmp.id,'GET',undefined,cookieC,403);
+   await req(coach,'/admin/api/users/'+boxerTmp.id,'DELETE',undefined,cookieA,403);
+   await req(coach,'/admin/api/security/confirm','POST',{password},cookieA,200);
    await req(coach,'/admin/api/users/'+boxerTmp.id,'DELETE',undefined,cookieA,200);
    await req(coach,'/api/academy/dashboard/person/'+c2.id,'GET',undefined,cookieC,403);
    const personCoach=(await req(coach,'/api/academy/dashboard/person/'+c.id,'GET',undefined,cookieC)).data.person;
@@ -206,6 +208,8 @@ async function freePort(){const s=net.createServer().listen(0,'127.0.0.1');await
    await post('monthly_scores',{user_id:delKarate.id,year:j.jy,month:j.jm,overall:70});
    const otherBoxer=db.createUser({username:'otherboxer',full_name:'شاگرد بوکس',password,discipline:'بوکس'},'member');
    await req(coach,'/api/members/'+otherBoxer.id,'DELETE',undefined,cookieC,403);
+   await req(coach,'/api/members/'+delKarate.id,'DELETE',undefined,cookieC,403);
+   await req(coach,'/api/security/confirm','POST',{password},cookieC,200);
    await req(coach,'/api/members/'+delKarate.id,'DELETE',undefined,cookieC,200);
    assert.equal(db.findById(delKarate.id),null);
    await req(coach,'/admin/api/users/'+otherBoxer.id,'DELETE',undefined,cookieA,200);

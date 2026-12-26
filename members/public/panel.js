@@ -970,9 +970,14 @@
             <div class="card-head"><div class="card-title"><span class="dot" style="background:var(--gold);box-shadow:0 0 10px var(--gold)"></span> تغییر رمز عبور</div></div>
             <form id="passForm" class="col" style="gap:12px">
               <div class="field"><label>رمز فعلی</label><input type="password" name="current" class="en" required></div>
-              <div class="field"><label>رمز جدید (حداقل ۶ حرف)</label><input type="password" name="next" class="en" minlength="6" required></div>
+              <div class="field"><label>رمز جدید (حداقل ۸ حرف)</label><input type="password" name="next" class="en" minlength="8" required></div>
               <div><button class="btn gold" type="submit">تغییر رمز</button></div>
             </form>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><div class="card-title"><span class="dot" style="background:var(--primary)"></span> دستگاه‌ها و نشست‌های فعال</div></div>
+            <div id="memberSessionsBody" class="small muted">در حال بررسی نشست‌ها...</div>
           </div>
 
           <div class="card">
@@ -1215,8 +1220,54 @@
         await api('/api/password', { method: 'POST', body: { current: e.target.current.value, next: e.target.next.value } });
         toast('رمز عبور تغییر کرد', 'ok');
         e.target.reset();
+        loadMemberSessions();
       } catch (err) { toast(err.message, 'warn', 5000); }
     });
+
+    const sessionsBody = box.querySelector('#memberSessionsBody');
+    async function loadMemberSessions() {
+      if (!sessionsBody) return;
+      try {
+        const res = await api('/api/sessions');
+        const list = Array.isArray(res.sessions) ? res.sessions : [];
+        const hasOthers = list.some((s) => !s.isCurrent);
+        sessionsBody.innerHTML = list.length ? `
+          <div class="col" style="gap:8px">
+            ${list.map((s) => `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border:1px solid var(--line);border-radius:10px;flex-wrap:wrap">
+                <div>
+                  <div style="font-weight:600;color:var(--ink)">${esc(s.deviceLabel || 'مرورگر وب')} ${s.isCurrent ? '<span class="tag ok">دستگاه فعلی</span>' : ''}</div>
+                  <div class="tiny muted">IP: <span dir="ltr">${esc(s.ipHint || 'نامشخص')}</span> · آخرین فعالیت: ${esc(J.formatJalaliDateTime ? J.formatJalaliDateTime(s.lastUsedAt) : J.formatJalali(s.lastUsedAt))}</div>
+                </div>
+                ${s.isCurrent ? '' : `<button type="button" class="btn ghost small" data-revoke-session="${esc(s.id)}">خروج</button>`}
+              </div>
+            `).join('')}
+            ${hasOthers ? '<div><button type="button" class="btn ghost" id="memberRevokeOthersBtn">خروج از همه دستگاه‌های دیگر</button></div>' : ''}
+          </div>` : 'نشست فعالی پیدا نشد.';
+        sessionsBody.querySelectorAll('[data-revoke-session]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            try {
+              await api('/api/sessions/' + encodeURIComponent(btn.dataset.revokeSession), { method: 'DELETE' });
+              toast('نشست انتخاب‌شده خارج شد', 'ok');
+              loadMemberSessions();
+            } catch (err) { toast(err.message, 'warn', 5000); }
+          });
+        });
+        const revokeAllBtn = sessionsBody.querySelector('#memberRevokeOthersBtn');
+        if (revokeAllBtn) {
+          revokeAllBtn.addEventListener('click', async () => {
+            try {
+              const r = await api('/api/sessions/revoke-others', { method: 'POST', body: {} });
+              toast(`${fa(r.removed || 0)} دستگاه دیگر خارج شد`, 'ok');
+              loadMemberSessions();
+            } catch (err) { toast(err.message, 'warn', 5000); }
+          });
+        }
+      } catch {
+        sessionsBody.textContent = 'دریافت لیست دستگاه‌های فعال انجام نشد.';
+      }
+    }
+    loadMemberSessions();
   }
 
   /* -------------------------------- اعلان‌ها ------------------------------ */

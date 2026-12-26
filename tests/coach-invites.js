@@ -98,6 +98,10 @@ async function req(base, route, method = 'GET', body, cookie, headers = {}) {
     assert.equal((await req(gw, '/admin/api/coach-invites', 'GET')).status, 401);
     assert.equal((await req(gw, '/admin/api/coach-invites', 'POST', { label: 'CSRF' }, cookieA, { Origin: 'https://evil.example', 'X-Academy-Request': '1' })).status, 403);
 
+    const blockedInv = await req(gw, '/admin/api/coach-invites', 'POST', { label: 'blocked' }, cookieA, adminHeaders);
+    assert.equal(blockedInv.status, 403);
+    assert.equal((await req(gw, '/admin/api/security/confirm', 'POST', { password: 'TestBootstrap#2026' }, cookieA, adminHeaders)).status, 200);
+
     const inv1 = await req(gw, '/admin/api/coach-invites', 'POST', {
       label: 'مربی کاراته', discipline: 'کاراته', expires_days: 7
     }, cookieA, adminHeaders);

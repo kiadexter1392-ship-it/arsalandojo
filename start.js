@@ -99,12 +99,19 @@ function probeLocal(port, pathname = '/healthz') {
 
 if (PORT) {
   /* Render / Custom Domain Gateway: یک پورت عمومی با تفکیک وب و فضای ذخیره‌سازی */
+  const GATEWAY_SECURITY_HEADERS = {
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'X-Permitted-Cross-Domain-Policies': 'none',
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains'
+  };
   const proxyServer = http.createServer(async (req, res) => {
     // Strip any attacker-supplied internal proxy headers before routing
     req.headers = stripUntrustedProxyHeaders(req.headers);
 
     if (req.headers.host && !isValidHostHeader(String(req.headers.host))) {
-      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...GATEWAY_SECURITY_HEADERS });
       return res.end(JSON.stringify({ ok: false, error: 'سرآیند میزبان نامعتبر است' }));
     }
 
@@ -113,7 +120,7 @@ if (PORT) {
     try {
       parsed = new URL(url, 'http://localhost');
     } catch {
-      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', ...GATEWAY_SECURITY_HEADERS });
       return res.end('Bad Request');
     }
 
@@ -129,7 +136,7 @@ if (PORT) {
         storedFiles: stats.files,
         uptimeSec: Math.round(process.uptime())
       });
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...GATEWAY_SECURITY_HEADERS });
       return res.end(body);
     }
 
@@ -152,13 +159,13 @@ if (PORT) {
         storedFiles: stats.files,
         uptimeSec: Math.round(process.uptime())
       });
-      res.writeHead(allReady ? 200 : 503, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.writeHead(allReady ? 200 : 503, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...GATEWAY_SECURITY_HEADERS });
       return res.end(body);
     }
 
     // Canonical trailing slash makes relative form and asset URLs work correctly.
     if (parsed.pathname === '/coach' || parsed.pathname === '/dashboard') {
-      res.writeHead(302, { Location: (parsed.pathname === '/coach' ? '/coach/' : '/coach/dashboard') + parsed.search });
+      res.writeHead(302, { Location: (parsed.pathname === '/coach' ? '/coach/' : '/coach/dashboard') + parsed.search, ...GATEWAY_SECURITY_HEADERS });
       return res.end();
     }
 

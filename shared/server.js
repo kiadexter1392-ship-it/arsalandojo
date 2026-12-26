@@ -167,7 +167,7 @@ function buildSecurityHeaders() {
     'X-Permitted-Cross-Domain-Policies': 'none',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
-    'Content-Security-Policy': `default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; font-src 'self'; img-src 'self' data: blob: https:${storageSrc}; frame-src 'self' https://accounts.google.com/gsi/; connect-src 'self' https://accounts.google.com/gsi/${storageSrc}; object-src 'none'; base-uri 'self'; form-action 'self';`,
+    'Content-Security-Policy': `default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; font-src 'self'; img-src 'self' data: blob: https:${storageSrc}; frame-src 'self' https://accounts.google.com/gsi/; frame-ancestors 'self'; connect-src 'self' https://accounts.google.com/gsi/${storageSrc}; object-src 'none'; base-uri 'self'; form-action 'self';`,
     'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
     'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
     'Cross-Origin-Resource-Policy': 'same-site'
@@ -336,10 +336,21 @@ function sendFile(res, filePath, status = 200, req = null) {
   stream.pipe(res);
 }
 
-/* -------------------- Rate Limiter (در حافظه با سقف و پاک‌سازی خودکار) -------------------- */
+/* -------------------- Rate Limiter (پایدار با SQLite + پشتیبان حافظه) -------------------- */
 const _rateBuckets = new Map();
 const MAX_RATE_BUCKETS = 10000;
+let _rateLimitStore = null;
+function setRateLimitStore(fn) {
+  _rateLimitStore = typeof fn === 'function' ? fn : null;
+}
 function rateLimit(key, maxAttempts, windowMs) {
+  if (_rateLimitStore) {
+    try {
+      return Boolean(_rateLimitStore(key, maxAttempts, windowMs));
+    } catch {
+      /* Fallback cleanly to in-memory limiter if DB store throws */
+    }
+  }
   const now = Date.now();
   if (_rateBuckets.size >= MAX_RATE_BUCKETS && !_rateBuckets.has(key)) {
     for (const [k, v] of _rateBuckets) {
@@ -366,12 +377,25 @@ setInterval(() => {
 
 function getClientIp(req) {
   if (!req) return 'unknown';
-  const xff = req.headers && req.headers['x-forwarded-for'];
-  const raw = (typeof xff === 'string' && xff.split(',')[0].trim())
-    || (req.headers && req.headers['x-real-ip'])
-    || (req.socket && req.socket.remoteAddress)
-    || 'unknown';
-  return String(raw).replace(/^::ffff:/, '').trim() || 'unknown';
+  const remote = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '').trim();
+  const isLoopbackProxy = remote === '127.0.0.1' || remote === '::1';
+  const trustProxy = isLoopbackProxy || process.env.TRUST_PROXY === '1' || process.env.NODE_ENV === 'production';
+  if (trustProxy) {
+    const xff = req.headers && req.headers['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.trim()) {
+      // Use the rightmost hop appended by the trusted reverse proxy so clients
+      // cannot spoof leftmost X-Forwarded-For values to bypass rate limits.
+      const hops = xff.split(',').map((h) => h.replace(/^::ffff:/, '').trim()).filter(Boolean);
+      const chosen = hops[hops.length - 1];
+      if (chosen && /^[0-9a-fA-F:.]{3,45}$/.test(chosen)) return chosen;
+    }
+    const realIp = req.headers && req.headers['x-real-ip'];
+    if (typeof realIp === 'string' && realIp.trim()) {
+      const cleaned = realIp.replace(/^::ffff:/, '').trim();
+      if (/^[0-9a-fA-F:.]{3,45}$/.test(cleaned)) return cleaned;
+    }
+  }
+  return remote || 'unknown';
 }
 
 function stripUntrustedProxyHeadersIfNeeded(req) {
@@ -565,8 +589,10 @@ function createServer(options = {}) {
         }, buf, method === 'HEAD');
       },
       redirect(to, status = 302) {
-        let safeTo = String(to || '/').replace(/[\r\n]/g, '');
-        if (safeTo.startsWith('//')) safeTo = '/' + safeTo.replace(/^\/+/, '');
+        let safeTo = String(to || '/').replace(/[\r\n\t]/g, '').trim();
+        if (!safeTo || safeTo.startsWith('//') || safeTo.includes('\\') || (!safeTo.startsWith('/') && !safeTo.startsWith('./') && !safeTo.startsWith('../'))) {
+          safeTo = '/';
+        }
         if (setCookies.length) res.setHeader('Set-Cookie', setCookies);
         res.writeHead(status, { Location: safeTo, 'Cache-Control': 'no-store', ...SECURITY_HEADERS });
         res.end();
@@ -644,7 +670,7 @@ function createServer(options = {}) {
         return json(res, { ok: false, error: 'مسیر نامعتبر' }, 400, [], req);
       }
       const segments = rel.split('/').filter(Boolean);
-      const blockedExt = /\.(?:map|bak|old|orig|sql|db|db-wal|db-shm|sqlite|log|swp|tmp|env)$/i;
+      const blockedExt = /\.(?:map|bak|old|orig|sql|db|db-wal|db-shm|sqlite|log|swp|tmp|env|key|pem|crt|p12|pfx|yml|yaml|toml|sh|md|dockerfile)$/i;
       if (segments.some((s) => s.startsWith('.')) || blockedExt.test(rel)) {
         return json(res, { ok: false, error: 'پیدا نشد' }, 404, setCookies, req);
       }
@@ -705,6 +731,7 @@ module.exports = {
   sendFile,
   MIME,
   rateLimit,
+  setRateLimitStore,
   sanitize,
   stripUnsafeKeys,
   isValidHostHeader,

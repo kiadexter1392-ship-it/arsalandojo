@@ -255,6 +255,14 @@ async function main() {
       body: JSON.stringify({ full_name: '=CMD()', username: 'csv_guard_user', password: 'testpass123', belt: 'سفید' })
     });
     assert.equal(badNameMem.status, 200);
+    const exportBlocked = await fetch(base + '/coach/api/export/members', { headers: { cookie: coachCookie } });
+    assert.equal(exportBlocked.status, 403, 'CSV export must require recent password re-auth');
+    const confirmCoach = await fetch(base + '/coach/api/security/confirm', {
+      method: 'POST',
+      headers: { cookie: coachCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'arsalan123' })
+    });
+    assert.equal(confirmCoach.status, 200);
     const exportRes = await fetch(base + '/coach/api/export/members', { headers: { cookie: coachCookie } });
     assert.equal(exportRes.status, 200);
     const csvText = await exportRes.text();
@@ -285,7 +293,9 @@ async function main() {
     assert.equal((await fetch(base + '/coach/member/offline.html')).status, 200);
 
     const homePageHtml = await (await fetch(base + '/')).text();
-    assert.ok(homePageHtml.includes("/sw.js"), 'landing index.html must register service worker');
+    const landingJs = await (await fetch(base + '/landing.js')).text();
+    assert.ok(homePageHtml.includes('/landing.js'), 'landing index.html must load external landing.js');
+    assert.ok(landingJs.includes('/sw.js'), 'landing.js must register service worker');
 
     // Verify all precached assets listed in sw.js CORE_ASSETS resolve with 200 OK
     const coreMatch = swText.match(/const CORE_ASSETS = \[([\s\S]*?)\]\.map/);

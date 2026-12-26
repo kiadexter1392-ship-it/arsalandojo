@@ -325,6 +325,8 @@ function rawHttpGet(urlStr, headers = {}) {
       discipline: 'کاراته'
     }, coachCookie);
     assert.equal(injMember.status, 200);
+    assert.equal((await api('/coach/api/export/members', null, coachCookie)).status, 403);
+    assert.equal((await api('/coach/api/security/confirm', { password: 'arsalan123' }, coachCookie)).status, 200);
     const csvRes = await api('/coach/api/export/members', null, coachCookie);
     assert.equal(csvRes.status, 200);
     assert.ok(csvRes.body.includes(`"'=CMD|calc!A0"`));

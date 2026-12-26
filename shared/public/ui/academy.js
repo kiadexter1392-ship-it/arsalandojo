@@ -19,7 +19,7 @@
     { label: 'ارزیابی و پیشرفت', icon: 'chart', kinds: ['exams', 'monthly_scores', 'exam_results', 'evaluations', 'leaderboard'] },
     { label: 'رویدادها و افتخارات', icon: 'award', kinds: ['competitions', 'honours', 'challenges'] },
     { label: 'مالی و خدمات', icon: 'wallet', kinds: ['tuition_admin', 'invoices', 'discounts', 'products', 'orders', 'nutrition'] },
-    { label: 'نظارت و سوابق', icon: 'shield', kinds: ['review', 'audit'] }
+    { label: 'نظارت و سوابق', icon: 'shield', kinds: ['review', 'audit', 'security_log', 'security_2fa'] }
   ];
   const iconPaths = {
     people: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.87M15 3.13a4 4 0 0 1 0 7.75"/><circle cx="9" cy="7" r="4"/>',
@@ -72,14 +72,65 @@
     if (sectionList.some(([key]) => key === kind)) show(kind);
   });
 
+  function promptAdminReauth(has2fa) {
+    return new Promise((resolve) => {
+      const overlay = document.createElement('div');
+      overlay.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;z-index:9999;padding:16px';
+      overlay.innerHTML = `<div style="background:#fff;color:#111;max-width:400px;width:100%;border-radius:14px;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,.25)" dir="rtl">
+        <h3 style="margin:0 0 8px">تأیید مجدد هویت مدیر</h3>
+        <p style="margin:0 0 12px;font-size:13px;opacity:.8">برای انجام این عملیات حساس، رمز عبور مدیر را دوباره وارد کنید (تا ۱۵ دقیقه معتبر می‌ماند).</p>
+        <form id="adminReauthModalForm" style="display:flex;flex-direction:column;gap:10px">
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">رمز عبور مدیر<input type="password" name="password" required dir="ltr" autocomplete="current-password" style="padding:8px;border:1px solid #cbd5e1;border-radius:8px"></label>
+          ${has2fa ? '<label style="display:flex;flex-direction:column;gap:4px;font-size:13px">کد ۶ رقمی تأیید دومرحله‌ای<input type="text" name="code" required dir="ltr" inputmode="numeric" placeholder="123456" style="padding:8px;border:1px solid #cbd5e1;border-radius:8px"></label>' : ''}
+          <div id="adminReauthModalErr" style="color:#dc2626;font-size:12px"></div>
+          <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px">
+            <button type="button" id="adminReauthCancelBtn" class="btn ghost">انصراف</button>
+            <button type="submit" class="btn primary">تأیید و ادامه</button>
+          </div>
+        </form>
+      </div>`;
+      document.body.appendChild(overlay);
+      const cleanup = (ok) => { overlay.remove(); resolve(ok); };
+      overlay.querySelector('#adminReauthCancelBtn').onclick = () => cleanup(false);
+      overlay.querySelector('#adminReauthModalForm').onsubmit = async (ev) => {
+        ev.preventDefault();
+        const form = ev.currentTarget;
+        const errBox = overlay.querySelector('#adminReauthModalErr');
+        errBox.textContent = '';
+        try {
+          const res = await fetch(base + '/security/confirm', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-Academy-Request': '1' },
+            body: JSON.stringify({
+              password: form.password.value,
+              code: form.code ? form.code.value.trim() : undefined
+            })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data.ok === false) throw new Error(data.error || 'تأیید انجام نشد');
+          cleanup(true);
+        } catch (err) {
+          errBox.textContent = err.message || 'تأیید انجام نشد';
+        }
+      };
+    });
+  }
+
   const pendingReads = new Map();
-  function api(path, method = 'GET', body) {
-    if (method === 'GET' && pendingReads.has(path)) return pendingReads.get(path);
+  function api(path, method = 'GET', body, retried = false) {
+    if (method === 'GET' && !retried && pendingReads.has(path)) return pendingReads.get(path);
     if (method !== 'GET') pendingReads.clear();
     const request = (async () => {
       const response = await fetch(base + path, { method, credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Academy-Request': '1' }, body: body === undefined ? undefined : JSON.stringify(body) });
       const data = await response.json();
-      if (!response.ok || data.ok === false) throw Object.assign(new Error(data.error || 'درخواست انجام نشد'), { status: response.status });
+      if (!response.ok || data.ok === false) {
+        if (data.code === 'reauth_required' && !retried) {
+          const ok = await promptAdminReauth(Boolean(data.has2fa));
+          if (ok) return api(path, method, body, true);
+        }
+        throw Object.assign(new Error(data.error || 'درخواست انجام نشد'), { status: response.status, code: data.code, has2fa: data.has2fa });
+      }
       return data;
     })();
     if (method === 'GET') {
@@ -328,7 +379,7 @@
     $('sectionBody').setAttribute('aria-busy', 'true');
     $('academyError').textContent = ''; $('sectionTools').innerHTML = ''; $('sectionBody').innerHTML = empty('در حال دریافت اطلاعات…');
     const peopleTitle = config.role === 'coach' ? 'اطلاعات شاگردان' : 'اطلاعات شاگردان و مربیان';
-    $('sectionTitle').textContent = config.schema[kind]?.label || ({ dashboard: 'داشبورد', leaderboard: 'لیدربورد هر رشته', add_coach: 'افزودن مربی', people: peopleTitle, review: 'بازبینی داده‌های قدیمی', audit: 'گزارش تغییرات', users: 'ایجاد حساب شاگرد یا مربی', tuition_admin: 'بررسی فیش‌های شهریه', attendance_reports: 'گزارش‌های حضور و غیاب مربیان' }[kind]);
+    $('sectionTitle').textContent = config.schema[kind]?.label || ({ dashboard: 'داشبورد', leaderboard: 'لیدربورد هر رشته', add_coach: 'افزودن مربی', people: peopleTitle, review: 'بازبینی داده‌های قدیمی', audit: 'گزارش تغییرات', users: 'ایجاد حساب شاگرد یا مربی', tuition_admin: 'بررسی فیش‌های شهریه', attendance_reports: 'گزارش‌های حضور و غیاب مربیان', security_log: 'گزارش رویدادهای امنیتی', security_2fa: 'امنیت، دستگاه‌ها و بکاپ' }[kind]);
     $('addRecord').hidden = !(config.schema[kind]?.writable || kind === 'users');
     document.querySelectorAll('#academyNav button').forEach(b => { if (b.dataset.kind === kind) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     try {
@@ -338,6 +389,8 @@
       if (kind === 'people' || kind === 'users') return await peopleView();
       if (kind === 'tuition_admin') return await tuitionAdminView();
       if (kind === 'attendance_reports') return await attendanceReportsView();
+      if (kind === 'security_log') return await securityLogView();
+      if (kind === 'security_2fa') return await security2faView();
       if (kind === 'review') return await review();
       if (kind === 'audit') {
         const d = await api('/audit');
@@ -830,6 +883,185 @@
     document.querySelectorAll('[data-verify]').forEach(b => b.onclick = async () => { if (!confirm('واقعی‌بودن تمام محتوای این رکورد را بررسی کرده‌اید؟')) return; try { await api('/review/' + b.dataset.verify, 'POST', {}); await review(); await loadPeople(true); } catch (err) { error(err); } });
   }
 
+  async function securityLogView(filterEvent = '') {
+    const q = filterEvent ? '?event=' + encodeURIComponent(filterEvent) : '';
+    const d = await api('/security/events' + q);
+    if (current !== 'security_log') return;
+    const labels = {
+      login_success: 'ورود موفق',
+      login_failed: 'ورود ناموفق',
+      login_failed_repeated: 'تکرار ورود ناموفق',
+      login_2fa_required: 'درخواست کد 2FA',
+      login_2fa_failed: 'کد 2FA نادرست',
+      login_blocked_locked: 'ورود مسدود (قفل حساب)',
+      account_locked: 'قفل موقت حساب',
+      rate_limited: 'محدودیت تعداد درخواست',
+      csrf_blocked: 'مسدودسازی درخواست مشکوک',
+      honeypot_triggered: 'شناسایی ربات',
+      '2fa_enabled': 'فعال‌سازی 2FA',
+      '2fa_disabled': 'غیرفعال‌سازی 2FA',
+      reauth_confirmed: 'تأیید مجدد هویت',
+      reauth_failed: 'تأیید مجدد ناموفق',
+      reauth_2fa_failed: 'کد 2FA تأیید مجدد نادرست',
+      session_revoked: 'خروج یک دستگاه',
+      sessions_revoked_others: 'خروج سایر دستگاه‌ها',
+      backup_created: 'ساخت بکاپ رمزنگاری‌شده',
+      backup_downloaded: 'دانلود بکاپ رمزنگاری‌شده',
+      admin_user_deleted: 'حذف حساب توسط مدیر',
+      member_deleted: 'حذف شاگرد توسط مربی',
+      member_password_reset: 'بازنشانی رمز شاگرد',
+      export_members: 'خروجی لیست شاگردان'
+    };
+    const st = d.stats || {};
+    $('sectionTools').innerHTML = `<select id="secLogFilter">
+      <option value="">همه رویدادها</option>
+      ${['login_failed','account_locked','rate_limited','csrf_blocked','honeypot_triggered','login_2fa_failed','2fa_enabled','2fa_disabled','backup_created','reauth_failed'].map(k => `<option value="${k}" ${filterEvent === k ? 'selected' : ''}>${esc(labels[k] || k)}</option>`).join('')}
+    </select>`;
+    $('secLogFilter').onchange = (e) => securityLogView(e.target.value);
+    $('sectionBody').innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:14px">
+        <article class="academy-record"><strong>${fa(st.total24h || 0)}</strong><div style="font-size:12px;opacity:.75">کل رویدادهای ۲۴ ساعت اخیر</div></article>
+        <article class="academy-record"><strong>${fa(st.failedLogins24h || 0)}</strong><div style="font-size:12px;opacity:.75">تلاش‌های ناموفق ورود</div></article>
+        <article class="academy-record"><strong>${fa(st.locked24h || 0)}</strong><div style="font-size:12px;opacity:.75">قفل موقت حساب‌ها</div></article>
+        <article class="academy-record"><strong>${fa(st.blocked24h || 0)}</strong><div style="font-size:12px;opacity:.75">درخواست‌های مسدودشده</div></article>
+      </div>
+      ${(d.rows || []).length ? `<div class="table-wrap"><table class="academy-table"><thead><tr><th>زمان</th><th>رویداد</th><th>بخش</th><th>IP</th><th>حساب/مسیر</th><th>وضعیت</th></tr></thead><tbody>${d.rows.map(r => `<tr>
+        <td>${esc(r.created_at_jalali || r.created_at)}</td>
+        <td><strong>${esc(labels[r.event] || r.event)}</strong></td>
+        <td>${esc(r.scope || '-')}</td>
+        <td dir="ltr">${esc(r.ip || '-')}</td>
+        <td dir="ltr">${esc(r.account_mask || r.route || '-')}</td>
+        <td>${esc(r.status || '-')}</td>
+      </tr>`).join('')}</tbody></table></div>` : empty('هنوز رویداد امنیتی ثبت نشده است.')}`;
+  }
+
+  async function security2faView() {
+    const [st, sessData, backupData] = await Promise.all([
+      api('/2fa/status'),
+      api('/sessions').catch(() => ({ sessions: [] })),
+      api('/backups').catch(() => ({ keyStatus: null, backups: [] }))
+    ]);
+    if (current !== 'security_2fa') return;
+    const body = $('sectionBody');
+    const twoFaHtml = st.enabled ? `<article class="academy-record">
+        <h3>تأیید دومرحله‌ای فعال است ✓</h3>
+        <p>تعداد کدهای بازیابی یک‌بارمصرف باقی‌مانده: <strong>${fa(st.recoveryRemaining || 0)}</strong></p>
+        <form id="admin2faDisableForm" style="display:flex;flex-direction:column;gap:10px;max-width:360px">
+          <label>رمز عبور فعلی مدیر<input type="password" name="password" required dir="ltr"></label>
+          <label>کد ۶ رقمی یا کد بازیابی<input type="text" name="code" required dir="ltr" placeholder="123456"></label>
+          <button class="btn ghost" type="submit">غیرفعال کردن 2FA</button>
+        </form>
+      </article>` : `<article class="academy-record">
+        <h3>تأیید دومرحله‌ای (2FA) غیرفعال است</h3>
+        <p>برای افزایش امنیت پنل مدیریت، برنامه احراز هویت (مثل Google Authenticator یا Authy) را فعال کنید.</p>
+        <button id="admin2faStartBtn" class="btn primary" type="button">راه‌اندازی تأیید دومرحله‌ای</button>
+        <div id="admin2faSetupBox"></div>
+      </article>`;
+
+    const sessions = Array.isArray(sessData.sessions) ? sessData.sessions : [];
+    const hasOtherSessions = sessions.some(s => !s.isCurrent);
+    const sessionsHtml = `<article class="academy-record" style="margin-top:14px">
+      <h3>دستگاه‌ها و نشست‌های فعال</h3>
+      ${sessions.length ? `<div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+        ${sessions.map(s => `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border:1px solid var(--line,#e2d9f3);border-radius:10px;flex-wrap:wrap">
+          <div><strong>${esc(s.deviceLabel || 'مرورگر وب')}</strong> ${s.isCurrent ? '<span style="color:#059669;font-size:12px">(دستگاه فعلی)</span>' : ''}<div style="font-size:12px;opacity:.75">IP: <span dir="ltr">${esc(s.ipHint || 'نامشخص')}</span> · آخرین فعالیت: ${esc(J.formatJalaliDateTime ? J.formatJalaliDateTime(s.lastUsedAt) : s.lastUsedAt)}</div></div>
+          ${s.isCurrent ? '' : `<button type="button" class="btn ghost" data-admin-revoke-session="${esc(s.id)}">خروج</button>`}
+        </div>`).join('')}
+        ${hasOtherSessions ? '<div><button type="button" class="btn ghost" id="adminRevokeOthersBtn">خروج از همه دستگاه‌های دیگر</button></div>' : ''}
+      </div>` : '<p>نشست فعالی ثبت نشده است.</p>'}
+    </article>`;
+
+    const ks = backupData.keyStatus || { separate: false, label: 'وضعیت کلید نامشخص است' };
+    const backups = Array.isArray(backupData.backups) ? backupData.backups : [];
+    const fmtBytes = b => b > 1048576 ? fa((b / 1048576).toFixed(2)) + ' مگابایت' : fa(Math.max(1, Math.round(b / 1024))) + ' کیلوبایت';
+    const backupsHtml = `<article class="academy-record" style="margin-top:14px">
+      <h3>پشتیبان‌گیری رمزنگاری‌شده و کلید امنیتی</h3>
+      <p style="padding:10px;border-radius:8px;background:${ks.separate ? '#ecfdf5' : '#fffbeb'};color:${ks.separate ? '#065f46' : '#92400e'}">${esc(ks.label)}</p>
+      <p style="font-size:13px;opacity:.8">بکاپ‌های روزانه به‌صورت خودکار با AES-256-GCM رمزنگاری می‌شوند و ۱۴ نسخه آخر نگهداری می‌شود.</p>
+      <button type="button" class="btn primary" id="adminCreateBackupBtn">ساخت بکاپ رمزنگاری‌شده جدید</button>
+      <div style="margin-top:12px">
+        ${backups.length ? backups.map(b => `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid var(--line,#e2d9f3);border-radius:8px;margin-bottom:6px;flex-wrap:wrap">
+          <div><div dir="ltr" style="font-family:ui-monospace,monospace;font-size:12px">${esc(b.name)}</div><div style="font-size:12px;opacity:.75">${esc(b.created_at_jalali || b.createdAt)} · ${fmtBytes(b.sizeBytes)}</div></div>
+          <button type="button" class="btn ghost" data-admin-dl-backup="${esc(b.name)}">دانلود فایل رمزنگاری‌شده</button>
+        </div>`).join('') : '<p style="font-size:13px;opacity:.75">هنوز بکاپ رمزنگاری‌شده‌ای ساخته نشده است.</p>'}
+      </div>
+    </article>`;
+
+    body.innerHTML = twoFaHtml + sessionsHtml + backupsHtml;
+
+    if (st.enabled) {
+      $('admin2faDisableForm').onsubmit = async ev => {
+        ev.preventDefault();
+        try {
+          await api('/2fa/disable', 'POST', { password: ev.target.password.value, code: ev.target.code.value.trim() });
+          $('academyError').textContent = '';
+          await security2faView();
+        } catch (err) { error(err); }
+      };
+    } else {
+      $('admin2faStartBtn').onclick = async () => {
+        try {
+          const s = await api('/2fa/setup', 'POST', {});
+          $('admin2faSetupBox').innerHTML = `<div style="margin-top:14px;padding:14px;border:1px solid var(--line,#e2d9f3);border-radius:10px;max-width:440px">
+            <p>کلید راه‌اندازی را در برنامه احراز هویت وارد کنید:</p>
+            <p dir="ltr" style="font-family:ui-monospace,monospace;font-weight:700;word-break:break-all">${esc(s.secretFormatted || s.secret)}</p>
+            <button id="adminCopy2faKey" type="button" class="btn ghost" style="margin-bottom:10px">کپی کلید راه‌اندازی</button>
+            <form id="admin2faEnableForm" style="display:flex;flex-direction:column;gap:10px">
+              <label>کد ۶ رقمی نمایش‌داده‌شده در برنامه<input type="text" name="code" inputmode="numeric" maxlength="10" required dir="ltr" placeholder="123456"></label>
+              <button class="btn primary" type="submit">تأیید و فعال‌سازی</button>
+            </form>
+          </div>`;
+          $('adminCopy2faKey').onclick = () => navigator.clipboard.writeText(s.secret).catch(() => {});
+          $('admin2faEnableForm').onsubmit = async ev => {
+            ev.preventDefault();
+            try {
+              const res = await api('/2fa/enable', 'POST', { code: ev.target.code.value.trim() });
+              const codes = Array.isArray(res.recoveryCodes) ? res.recoveryCodes : [];
+              body.innerHTML = `<article class="academy-record">
+                <h3>تأیید دومرحله‌ای فعال شد ✓</h3>
+                <p>این کدهای بازیابی یک‌بارمصرف فقط همین یک بار نمایش داده می‌شوند. آن‌ها را در جای امن نگه دارید:</p>
+                <div dir="ltr" style="display:grid;grid-template-columns:repeat(2,minmax(120px,180px));gap:8px;font-family:ui-monospace,monospace;font-weight:700;margin:12px 0">
+                  ${codes.map(c => `<div style="padding:8px;border:1px solid var(--line,#e2d9f3);border-radius:8px;text-align:center">${esc(c)}</div>`).join('')}
+                </div>
+                <button id="admin2faDoneBtn" class="btn primary" type="button">ذخیره کردم</button>
+              </article>`;
+              $('admin2faDoneBtn').onclick = () => security2faView();
+            } catch (err) { error(err); }
+          };
+        } catch (err) { error(err); }
+      };
+    }
+
+    body.querySelectorAll('[data-admin-revoke-session]').forEach(btn => btn.onclick = async () => {
+      try { await api('/sessions/' + encodeURIComponent(btn.dataset.adminRevokeSession), 'DELETE'); await security2faView(); } catch (err) { error(err); }
+    });
+    if ($('adminRevokeOthersBtn')) {
+      $('adminRevokeOthersBtn').onclick = async () => {
+        try { await api('/sessions/revoke-others', 'POST', {}); await security2faView(); } catch (err) { error(err); }
+      };
+    }
+    if ($('adminCreateBackupBtn')) {
+      $('adminCreateBackupBtn').onclick = async () => {
+        try { await api('/backups', 'POST', {}); await security2faView(); } catch (err) { error(err); }
+      };
+    }
+    body.querySelectorAll('[data-admin-dl-backup]').forEach(btn => btn.onclick = async () => {
+      try {
+        const sec = await api('/security/status');
+        if (!sec.reauthValid) {
+          const ok = await promptAdminReauth(Boolean(sec.has2fa));
+          if (!ok) return;
+        }
+        const a = document.createElement('a');
+        a.href = base + '/backups/' + encodeURIComponent(btn.dataset.adminDlBackup);
+        a.download = btn.dataset.adminDlBackup;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } catch (err) { error(err); }
+    });
+  }
+
   async function start() {
     try {
       const [configuration] = await Promise.all([api('/config'), loadPeople(true)]); config = configuration;
@@ -847,7 +1079,7 @@
       if (config.role === 'coach') sections.splice(1, 0, ['people', 'اطلاعات شاگردان']);
       if (config.role === 'admin') {
         sections.splice(1, 0, ['people', 'اطلاعات شاگردان و مربیان']);
-        sections.push(['tuition_admin', 'بررسی فیش‌های شهریه'], ['attendance_reports', 'گزارش‌های حضور و غیاب مربیان'], ['add_coach', 'افزودن مربی'], ['users', 'ایجاد حساب'], ['review', 'بازبینی داده‌های قدیمی'], ['audit', 'گزارش تغییرات']);
+        sections.push(['tuition_admin', 'بررسی فیش‌های شهریه'], ['attendance_reports', 'گزارش‌های حضور و غیاب مربیان'], ['add_coach', 'افزودن مربی'], ['users', 'ایجاد حساب'], ['review', 'بازبینی داده‌های قدیمی'], ['audit', 'گزارش تغییرات'], ['security_log', 'گزارش امنیت'], ['security_2fa', 'امنیت و بکاپ']);
       }
       renderNavigation(sections);
       $('addRecord').onclick = () => openForm();
@@ -864,7 +1096,53 @@
       }
     } catch (_) {}
   }
-  $('loginForm').onsubmit = async event => { event.preventDefault(); const form = event.currentTarget, btn = form.querySelector('button'); btn.disabled = true; try { await api('/login', 'POST', Object.fromEntries(new FormData(form))); flushAndroidCookies(); form.reset(); $('academyError').textContent = ''; await start(); } catch (err) { error(err); } finally { btn.disabled = false; } };
+  $('loginForm').onsubmit = async event => {
+    event.preventDefault();
+    const form = event.currentTarget, btn = form.querySelector('button');
+    btn.disabled = true;
+    try {
+      const data = await api('/login', 'POST', Object.fromEntries(new FormData(form)));
+      if (data && data.requires_2fa && data.challengeToken) {
+        form.hidden = true;
+        $('adminTwoFaToken').value = data.challengeToken;
+        $('adminTwoFaCode').value = '';
+        $('adminTwoFaForm').hidden = false;
+        $('academyError').textContent = '';
+        setTimeout(() => $('adminTwoFaCode').focus(), 60);
+        return;
+      }
+      flushAndroidCookies(); form.reset(); $('academyError').textContent = ''; await start();
+    } catch (err) { error(err); } finally { btn.disabled = false; }
+  };
+  if ($('adminTwoFaCancel')) {
+    $('adminTwoFaCancel').onclick = () => {
+      $('adminTwoFaToken').value = '';
+      $('adminTwoFaCode').value = '';
+      $('adminTwoFaForm').hidden = true;
+      $('loginForm').hidden = false;
+      $('academyError').textContent = '';
+    };
+  }
+  if ($('adminTwoFaForm')) {
+    $('adminTwoFaForm').onsubmit = async event => {
+      event.preventDefault();
+      const btn = event.currentTarget.querySelector('button[type="submit"]');
+      if (btn) btn.disabled = true;
+      try {
+        await api('/login/2fa', 'POST', {
+          challengeToken: $('adminTwoFaToken').value,
+          code: $('adminTwoFaCode').value.trim()
+        });
+        flushAndroidCookies();
+        $('adminTwoFaForm').hidden = true;
+        $('loginForm').hidden = false;
+        $('loginForm').reset();
+        $('adminTwoFaForm').reset();
+        $('academyError').textContent = '';
+        await start();
+      } catch (err) { error(err); } finally { if (btn) btn.disabled = false; }
+    };
+  }
   $('sessionExit').onclick = async () => { try { await api('/logout', 'POST', {}); flushAndroidCookies(); location.reload(); } catch (err) { error(err); } };
   window.addEventListener('pageshow', event => { if (event && event.persisted && admin) start(); });
   start();

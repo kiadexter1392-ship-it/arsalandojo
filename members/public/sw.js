@@ -4,7 +4,7 @@
 'use strict';
 
 const SCOPE_URL = new URL(self.registration.scope);
-const CACHE_VERSION = 'v20';
+const CACHE_VERSION = 'v22';
 const CACHE_NAME = 'arslan-dojo-member-' + CACHE_VERSION + '-' + SCOPE_URL.pathname;
 
 const toScopedUrl = (rel) => new URL(rel, SCOPE_URL).href;
@@ -28,6 +28,9 @@ const CORE_ASSETS = [
   'ui/icons/club-logo.png',
   'ui/icons/icon-192.png',
   'ui/icons/icon-512.png',
+  'offline.js',
+  'landing.js',
+  'panel-init.js',
   'panel-overview.css',
   'panel-extras.js',
   'panel.js',
@@ -117,7 +120,7 @@ function isStaticAsset(relative) {
   if (/^(ui\/|images\/)/.test(relative)) {
     return /\.(css|js|png|jpg|jpeg|svg|webp|woff2?|json)$/i.test(relative);
   }
-  return /^(style|panel|panel-extras|panel-overview|CardStack|CardSwap|StackedBars|OneTimeCode|ToastStack)\.(js|css)$/i.test(relative);
+  return /^(style|landing|offline|panel|panel-init|panel-extras|panel-overview|CardStack|CardSwap|StackedBars|OneTimeCode|ToastStack)\.(js|css)$/i.test(relative);
 }
 
 self.addEventListener('fetch', (event) => {

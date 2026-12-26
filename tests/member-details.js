@@ -61,7 +61,7 @@ async function port() {
     assert.equal(legacy.status, 200);
     assert.equal(legacy.body.user.blood_group, null);
     console.log('PASS: old database migration preserves existing account/login');
-    const user = { username: 'newmember', full_name: 'شاگرد آزمایشی', password: '123456', password2: '123456', discipline: 'کاراته', blood_group: 'AB-', birth_date: '۱۳۹۰/۰۵/۲۱' };
+    const user = { username: 'newmember', full_name: 'شاگرد آزمایشی', password: 'Password8', password2: 'Password8', discipline: 'کاراته', blood_group: 'AB-', birth_date: '۱۳۹۰/۰۵/۲۱' };
     const registered = await api('/api/register', user);
     assert.equal(registered.status, 200, JSON.stringify(registered.body));
     const cookie = registered.cookie;

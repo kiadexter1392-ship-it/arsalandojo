@@ -37,7 +37,17 @@
         <form id="loginForm" aria-describedby="loginHelp">
           <label>نام کاربری<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="نام کاربری مدیریت" required dir="ltr"></label>
           <label>رمز عبور<input name="password" type="password" autocomplete="current-password" placeholder="رمز عبور" required dir="ltr"></label>
+          <div style="position:absolute!important;left:-9999px!important;top:auto!important;width:1px!important;height:1px!important;overflow:hidden!important;opacity:0!important;pointer-events:none!important;" aria-hidden="true">
+            <input type="text" name="tale" value="" tabindex="-1" autocomplete="off" aria-hidden="true">
+          </div>
           <button class="btn primary" type="submit">ورود مدیر</button>
+        </form>
+        <form id="adminTwoFaForm" hidden autocomplete="one-time-code">
+          <p>کد ۶ رقمی برنامه احراز هویت یا یکی از کدهای بازیابی یک‌بارمصرف را وارد کنید.</p>
+          <input type="hidden" id="adminTwoFaToken" value="">
+          <label>کد تأیید دومرحله‌ای<input id="adminTwoFaCode" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" maxlength="24" required dir="ltr"></label>
+          <button class="btn primary" type="submit">تأیید و ورود</button>
+          <button class="btn ghost" id="adminTwoFaCancel" type="button" style="margin-top:8px">بازگشت به ورود</button>
         </form>
         <p class="academy-login-security">ورود شما در همین مرورگر حفظ می‌شود؛ در دستگاه مشترک، پس از پایان کار خارج شوید.</p>
       </div>

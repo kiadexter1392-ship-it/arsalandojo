@@ -1,5 +1,5 @@
 /* Scope-aware static cache. Never store authenticated pages or API responses. */
-const CACHE_NAME = 'arslan-dojo-static-v12-' + new URL(self.registration.scope).pathname;
+const CACHE_NAME = 'arslan-dojo-static-v13-' + new URL(self.registration.scope).pathname;
 const ASSETS = ['ui/style.css', 'ui/shell.css', 'ui/ui.js', 'ui/jalali.browser.js', 'ui/icons/club-logo.png', 'ui/icons/icon-192.png']
   .map(path => new URL(path, self.registration.scope).href);
 
@@ -25,7 +25,7 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET' || url.origin !== scope.origin ||
       !url.pathname.startsWith(scope.pathname) || request.mode === 'navigate') return;
   const relative = url.pathname.slice(scope.pathname.length);
-  const isStatic = /^(ui\/|images\/)/.test(relative) || /^(dashboard|panel|panel-extras|panel-overview|care|login|CardStack|CardSwap|StackedBars|OneTimeCode|ToastStack)\.(js|css)$/.test(relative);
+  const isStatic = /^(ui\/|images\/)/.test(relative) || /^(dashboard|landing|offline|sw-register|panel|panel-init|panel-extras|panel-overview|care|login|CardStack|CardSwap|StackedBars|OneTimeCode|ToastStack)\.(js|css)$/.test(relative);
   if (!isStatic || !/\.(css|js|png|jpg|jpeg|svg|woff2?)$/.test(relative)) return;
 
   // Network first so deployed design and routing fixes are not masked by stale assets.

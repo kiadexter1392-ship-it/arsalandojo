@@ -7,13 +7,17 @@
 const path = require('node:path');
 const { readPorts } = require('../shared/ports');
 const { proxy } = require('../shared/proxy');
-const { createServer, rateLimit, sanitize, getClientIp, parseId } = require('../shared/server');
+const { createServer, rateLimit, setRateLimitStore, sanitize, getClientIp, parseId } = require('../shared/server');
 const db = require('../shared/db');
+setRateLimitStore(db.consumeRateLimit);
+const totp = require('../shared/totp');
 const authSession = require('../shared/auth-session');
 const { seedIfEmpty } = require('../shared/seed');
 const academy = require('../shared/academy');
 const { JALALI_MONTHS, todayJalali, formatJalali, formatJalaliShort, parseAnyToIso, faNum, enNum } = require('../shared/jalali');
-const { isAccountLocked, recordFailedLogin, clearFailedLogins, logSecurityEvent } = require('../shared/security');
+const { isAccountLocked, recordFailedLogin, clearFailedLogins, logSecurityEvent, setSecurityEventSink, isBotTrapTriggered } = require('../shared/security');
+const backup = require('../shared/backup');
+setSecurityEventSink(db.recordSecurityEvent);
 
 function todayISODate() {
   return new Date().toISOString().slice(0, 10);
@@ -247,7 +251,12 @@ app.post('/api/login', (ctx) => {
     logSecurityEvent('rate_limited', { scope: 'coach', ip, route: '/api/login', method: 'POST', status: 429 });
     return bad(ctx, 'تعداد تلاش بیش از حد — لطفاً ۵ دقیقه صبر کنید', 429);
   }
-  const { username, password } = ctx.body || {};
+  const body = ctx.body || {};
+  if (isBotTrapTriggered(body)) {
+    logSecurityEvent('honeypot_triggered', { scope: 'coach', ip, route: '/api/login', method: 'POST', status: 400 });
+    return bad(ctx, 'درخواست نامعتبر است', 400);
+  }
+  const { username, password } = body;
   const uname = String(username || '').trim().toLowerCase();
   const lock = isAccountLocked('coach', uname);
   if (lock.locked) {
@@ -255,13 +264,22 @@ app.post('/api/login', (ctx) => {
     return bad(ctx, 'این حساب موقتاً به دلیل تلاش ناموفق متعدد قفل شده است؛ لطفاً ۱۵ دقیقه بعد تلاش کنید', 429);
   }
   const user = db.findByUsername(uname);
-  if (!user || user.role !== 'coach' || db.get('SELECT user_id FROM academy_admins WHERE user_id=?', user.id) || !db.verifyPassword(password, user.password_hash, user.password_salt)) {
+  const isAdminAccount = user && !!db.get('SELECT user_id FROM academy_admins WHERE user_id=?', user.id);
+  const passwordOk = (user && user.role === 'coach' && !isAdminAccount)
+    ? db.verifyPassword(password, user.password_hash, user.password_salt)
+    : db.dummyVerifyPassword(password);
+  if (!passwordOk) {
     recordFailedLogin('coach', uname, { ip });
     logSecurityEvent('login_failed', { scope: 'coach', username: uname, ip, route: '/api/login', status: 401 });
     return bad(ctx, 'نام کاربری یا رمز عبور اشتباه است', 401);
   }
   if (!user.active) return bad(ctx, 'این حساب غیرفعال شده است', 403);
   clearFailedLogins('coach', uname);
+  if (totp.isEnabled(db, user.id)) {
+    const challengeToken = totp.createChallenge(db, user.id, 'coach');
+    logSecurityEvent('login_2fa_required', { scope: 'coach', userId: user.id, ip, route: '/api/login', status: 200 });
+    return ctx.json({ ok: true, requires_2fa: true, challengeToken });
+  }
   authSession.signIn(ctx, user.id, SITE, app.cookieName);
   db.logActivity(user.id, user.full_name, 'وارد پنل مربی شد', null);
   logSecurityEvent('login_success', { scope: 'coach', userId: user.id, ip, route: '/api/login', status: 200 });
@@ -276,6 +294,11 @@ app.post('/login', (ctx) => {
     return;
   }
   const b = ctx.body || {};
+  if (isBotTrapTriggered(b)) {
+    logSecurityEvent('honeypot_triggered', { scope: 'coach', ip, route: '/login', method: 'POST', status: 400 });
+    ctx.redirect('/?error=' + encodeURIComponent('درخواست نامعتبر است'));
+    return;
+  }
   const uname = String(b.username || '').trim().toLowerCase();
   const lock = isAccountLocked('coach', uname);
   if (lock.locked) {
@@ -284,7 +307,11 @@ app.post('/login', (ctx) => {
     return;
   }
   const user = db.findByUsername(uname);
-  if (!user || user.role !== 'coach' || db.get('SELECT user_id FROM academy_admins WHERE user_id=?', user.id) || !db.verifyPassword(b.password, user.password_hash, user.password_salt)) {
+  const isAdminAccount = user && !!db.get('SELECT user_id FROM academy_admins WHERE user_id=?', user.id);
+  const passwordOk = (user && user.role === 'coach' && !isAdminAccount)
+    ? db.verifyPassword(b.password, user.password_hash, user.password_salt)
+    : db.dummyVerifyPassword(b.password);
+  if (!passwordOk) {
     recordFailedLogin('coach', uname, { ip });
     logSecurityEvent('login_failed', { scope: 'coach', username: uname, ip, route: '/login', status: 401 });
     ctx.redirect('/?error=' + encodeURIComponent('نام کاربری یا رمز عبور اشتباه است'));
@@ -295,18 +322,175 @@ app.post('/login', (ctx) => {
     return;
   }
   clearFailedLogins('coach', uname);
+  if (totp.isEnabled(db, user.id)) {
+    const challengeToken = totp.createChallenge(db, user.id, 'coach');
+    logSecurityEvent('login_2fa_required', { scope: 'coach', userId: user.id, ip, route: '/login', status: 302 });
+    ctx.redirect('/?2fa=' + encodeURIComponent(challengeToken));
+    return;
+  }
   authSession.signIn(ctx, user.id, SITE, app.cookieName);
   db.logActivity(user.id, user.full_name, 'وارد پنل مربی شد', null);
   logSecurityEvent('login_success', { scope: 'coach', userId: user.id, ip, route: '/login', status: 302 });
   ctx.redirect('/dashboard');
 });
 
+app.post('/api/login/2fa', (ctx) => {
+  const ip = getClientIp(ctx.req);
+  if (!rateLimit('coach-2fa:' + ip, 12, 300000)) {
+    logSecurityEvent('rate_limited', { scope: 'coach', ip, route: '/api/login/2fa', method: 'POST', status: 429 });
+    return bad(ctx, 'تعداد تلاش تأیید دومرحله‌ای بیش از حد است؛ ۵ دقیقه صبر کنید', 429);
+  }
+  const { challengeToken, code } = ctx.body || {};
+  const verified = totp.verifyChallenge(db, challengeToken, 'coach', code);
+  if (!verified.ok) {
+    logSecurityEvent('login_2fa_failed', { scope: 'coach', ip, route: '/api/login/2fa', status: 401 });
+    return bad(ctx, verified.error || 'کد تأیید نامعتبر است', 401);
+  }
+  const user = db.findById(verified.userId);
+  const isAdminAccount = user && !!db.get('SELECT user_id FROM academy_admins WHERE user_id=?', user.id);
+  if (!user || !user.active || user.role !== 'coach' || isAdminAccount) {
+    return bad(ctx, 'حساب مربی معتبر نیست', 401);
+  }
+  authSession.signIn(ctx, user.id, SITE, app.cookieName);
+  db.logActivity(user.id, user.full_name, verified.usedRecovery ? 'وارد پنل مربی شد (کد بازیابی)' : 'وارد پنل مربی شد (تأیید دومرحله‌ای)', null);
+  logSecurityEvent('login_success', { scope: 'coach', userId: user.id, ip, route: '/api/login/2fa', status: 200 });
+  ctx.json({
+    ok: true,
+    redirect: '/dashboard',
+    user: db.publicUser(user),
+    usedRecovery: verified.usedRecovery,
+    remainingRecovery: verified.remainingRecovery
+  });
+});
+
+app.get('/api/2fa/status', (ctx) => {
+  const u = needCoach(ctx);
+  if (!u) return;
+  ctx.json({ ok: true, ...totp.getStatus(db, u.id) });
+});
+
+app.post('/api/2fa/setup', (ctx) => {
+  const u = needCoach(ctx);
+  if (!u) return;
+  if (!rateLimit('coach-2fa-setup:' + u.id, 10, 600000)) {
+    return bad(ctx, 'تعداد درخواست بیش از حد است؛ کمی صبر کنید', 429);
+  }
+  const data = totp.beginSetup(db, u.id, u.username, 'Arslan Dojo Coach');
+  ctx.json({ ok: true, ...data });
+});
+
+app.post('/api/2fa/enable', (ctx) => {
+  const u = needCoach(ctx);
+  if (!u) return;
+  if (!rateLimit('coach-2fa-enable:' + u.id, 10, 600000)) {
+    return bad(ctx, 'تعداد تلاش بیش از حد است؛ کمی صبر کنید', 429);
+  }
+  const { code } = ctx.body || {};
+  const res = totp.enableWithCode(db, u.id, code);
+  logSecurityEvent('2fa_enabled', { scope: 'coach', userId: u.id, ip: getClientIp(ctx.req), route: '/api/2fa/enable', status: 200 });
+  ctx.json({ ok: true, enabled: true, recoveryCodes: res.recoveryCodes });
+});
+
+app.post('/api/2fa/disable', (ctx) => {
+  const u = needCoach(ctx);
+  if (!u) return;
+  if (!rateLimit('coach-2fa-disable:' + u.id, 8, 600000)) {
+    return bad(ctx, 'تعداد تلاش بیش از حد است؛ کمی صبر کنید', 429);
+  }
+  const { password, code } = ctx.body || {};
+  if (!db.verifyPassword(password, u.password_hash, u.password_salt)) {
+    return bad(ctx, 'رمز عبور فعلی نادرست است', 401);
+  }
+  totp.disable(db, u.id, code);
+  logSecurityEvent('2fa_disabled', { scope: 'coach', userId: u.id, ip: getClientIp(ctx.req), route: '/api/2fa/disable', status: 200 });
+  ctx.json({ ok: true, enabled: false });
+});
+
+function requireCoachReauth(ctx, u) {
+  const st = authSession.getReauthStatus(ctx, app.cookieName, SITE);
+  if (st.valid) return true;
+  ctx.json({
+    ok: false,
+    error: 'برای انجام این کار حساس ابتدا رمز عبور خود را دوباره تأیید کنید',
+    code: 'reauth_required',
+    has2fa: totp.isEnabled(db, u.id)
+  }, 403);
+  return false;
+}
+
+app.get('/api/security/status', (ctx) => {
+  const u = needCoach(ctx);
+  if (!u) return;
+  const st = authSession.getReauthStatus(ctx, app.cookieName, SITE);
+  ctx.json({
+    ok: true,
+    reauthValid: st.valid,
+    reauthUntil: st.until,
+    reauthRemainingSec: st.remainingSec,
+    has2fa: totp.isEnabled(db, u.id)
+  });
+});
+
+app.post('/api/security/confirm', (ctx) => {
+  const u = needCoach(ctx);
+  if (!u) return;
+  const ip = getClientIp(ctx.req);
+  if (!rateLimit('coach-reauth:' + u.id, 10, 600000)) {
+    logSecurityEvent('rate_limited', { scope: 'coach', userId: u.id, ip, route: '/api/security/confirm', method: 'POST', status: 429 });
+    return bad(ctx, 'تعداد تلاش تأیید بیش از حد است؛ کمی صبر کنید', 429);
+  }
+  const { password, code } = ctx.body || {};
+  if (!db.verifyPassword(password, u.password_hash, u.password_salt)) {
+    logSecurityEvent('reauth_failed', { scope: 'coach', userId: u.id, ip, route: '/api/security/confirm', status: 401 });
+    return bad(ctx, 'رمز عبور نادرست است', 401);
+  }
+  if (totp.isEnabled(db, u.id)) {
+    const t = totp.verifyCodeOrRecovery(db, u.id, code);
+    if (!t.ok) {
+      logSecurityEvent('reauth_2fa_failed', { scope: 'coach', userId: u.id, ip, route: '/api/security/confirm', status: 401 });
+      return bad(ctx, t.replayed ? 'این کد قبلاً استفاده شده است؛ منتظر کد بعدی بمانید' : 'کد تأیید دومرحله‌ای نادرست است', 401);
+    }
+  }
+  const until = authSession.markReauth(ctx, app.cookieName, SITE);
+  logSecurityEvent('reauth_confirmed', { scope: 'coach', userId: u.id, ip, route: '/api/security/confirm', status: 200 });
+  ctx.json({ ok: true, reauthValid: true, reauthUntil: until });
+});
+
+app.get('/api/sessions', (ctx) => {
+  const u = needCoach(ctx);
+  if (!u) return;
+  const sessions = db.listUserSessions(u.id, SITE, ctx.cookies[app.cookieName]);
+  ctx.json({ ok: true, sessions });
+});
+
+app.delete('/api/sessions/:id', (ctx) => {
+  const u = needCoach(ctx);
+  if (!u) return;
+  const removed = db.revokeUserSessionById(u.id, SITE, ctx.params.id);
+  if (!removed) return bad(ctx, 'نشست پیدا نشد', 404);
+  logSecurityEvent('session_revoked', { scope: 'coach', userId: u.id, ip: getClientIp(ctx.req), route: '/api/sessions/:id', status: 200 });
+  ctx.json({ ok: true, removed });
+});
+
+app.post('/api/sessions/revoke-others', (ctx) => {
+  const u = needCoach(ctx);
+  if (!u) return;
+  const removed = db.revokeOtherSessions(u.id, SITE, ctx.cookies[app.cookieName]);
+  logSecurityEvent('sessions_revoked_others', { scope: 'coach', userId: u.id, ip: getClientIp(ctx.req), route: '/api/sessions/revoke-others', count: removed, status: 200 });
+  ctx.json({ ok: true, removed });
+});
+
 app.post('/api/register-coach', (ctx) => {
   const ip = getClientIp(ctx.req);
   if (!rateLimit('coach-reg:' + ip, 12, 600000)) {
+    logSecurityEvent('rate_limited', { scope: 'coach', ip, route: '/api/register-coach', method: 'POST', status: 429 });
     return bad(ctx, 'تعداد ثبت‌نام بیش از حد — لطفاً ۱۰ دقیقه صبر کنید', 429);
   }
   const b = ctx.body || {};
+  if (isBotTrapTriggered(b)) {
+    logSecurityEvent('honeypot_triggered', { scope: 'coach', ip, route: '/api/register-coach', method: 'POST', status: 400 });
+    return bad(ctx, 'درخواست نامعتبر است', 400);
+  }
   const user = academy.registerCoachWithInvite(b.invite_code, b);
   authSession.signIn(ctx, user.id, SITE, app.cookieName);
   ctx.json({ ok: true, redirect: '/dashboard', user: db.publicUser(user) }, 201);
@@ -346,6 +530,8 @@ app.get('/api/api-keys', (ctx) => {
 app.post('/api/api-keys', (ctx) => {
   const u = coach(ctx);
   if (!u) return ctx.json({ ok: false, error: 'unauthorized' }, 401);
+  if (!rateLimit('apikey-create:' + u.id, 10, 600000)) return bad(ctx, 'تعداد ساخت کلید API بیش از حد است؛ کمی صبر کنید', 429);
+  if (db.listApiKeys(u.id).length >= 20) return bad(ctx, 'حداکثر ۲۰ کلید API فعال مجاز است؛ ابتدا کلیدهای بلااستفاده را حذف کنید', 400);
   const b = ctx.body || {};
   const cleanName = sanitize(String(b.name || 'default'), 80) || 'default';
   const perm = b.permissions === undefined ? 'read' : String(b.permissions).trim();
@@ -401,7 +587,7 @@ app.post('/api/password', (ctx) => {
   }
   const { current, next } = ctx.body || {};
   if (!db.verifyPassword(current, u.password_hash, u.password_salt)) return bad(ctx, 'رمز فعلی درست نیست');
-  if (typeof next !== 'string' || next.length < 6 || next.length > 512) return bad(ctx, 'رمز جدید باید بین ۶ تا ۵۱۲ کاراکتر باشد');
+  if (typeof next !== 'string' || next.length < 8 || next.length > 512) return bad(ctx, 'رمز جدید باید بین ۸ تا ۵۱۲ کاراکتر باشد');
   db.setPassword(u.id, next);
   authSession.signIn(ctx, u.id, SITE, app.cookieName);
   ctx.json({ ok: true });
@@ -472,7 +658,9 @@ app.get('/api/overview', (ctx) => {
     careAlerts,
     today: formatJalali(new Date()),
     jalali: { year: j.jy, month: j.jm, day: j.jd, monthName: JALALI_MONTHS[j.jm - 1] },
-    activity: db.recentActivity(12),
+    activity: disc
+      ? db.recentActivity(40).filter((a) => a.actor_id === u.id || allowedIds.has(a.actor_id)).slice(0, 12)
+      : db.recentActivity(12),
     doneFeed,
     selfReports,
     latestMembers,
@@ -540,6 +728,7 @@ app.get('/api/members/presence', (ctx) => {
 app.post('/api/members', (ctx) => {
   const u = needCoach(ctx);
   if (!u) return;
+  if (!rateLimit('coach-add-member:' + u.id, 40, 600000)) return bad(ctx, 'تعداد ثبت شاگرد بیش از حد است؛ کمی صبر کنید', 429);
   const b = ctx.body || {};
   const disc = coachDisc(u);
   const fullName = sanitize(String(b.full_name || ''), 120);
@@ -550,8 +739,8 @@ app.post('/api/members', (ctx) => {
   }
   if (db.findByUsername(username)) return bad(ctx, 'این نام کاربری قبلاً گرفته شده است');
   const password = b.password;
-  if (typeof password !== 'string' || password.length < 6 || password.length > 512) {
-    return bad(ctx, 'رمز عبور باید بین ۶ تا ۵۱۲ کاراکتر باشد');
+  if (typeof password !== 'string' || password.length < 8 || password.length > 512) {
+    return bad(ctx, 'رمز عبور باید بین ۸ تا ۵۱۲ کاراکتر باشد');
   }
   const fields = pickMemberFields(b);
   const reqDisc = String(fields.discipline || fields.style || '').trim();
@@ -682,6 +871,7 @@ app.put('/api/members/:id', (ctx) => {
 app.post('/api/members/:id/password', (ctx) => {
   const u = needCoach(ctx);
   if (!u) return;
+  if (!requireCoachReauth(ctx, u)) return;
   if (!rateLimit('reset-pw:' + u.id, 30, 300000)) return bad(ctx, 'تعداد درخواست بیش از حد است', 429);
   const id = parseId(ctx.params.id);
   if (!id) return bad(ctx, 'شناسه شاگرد نامعتبر است');
@@ -689,17 +879,19 @@ app.post('/api/members/:id/password', (ctx) => {
   if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
   if (!memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
   const next = (ctx.body || {}).password;
-  if (typeof next !== 'string' || next.length < 6 || next.length > 512) {
-    return bad(ctx, 'رمز عبور باید بین ۶ تا ۵۱۲ کاراکتر باشد');
+  if (typeof next !== 'string' || next.length < 8 || next.length > 512) {
+    return bad(ctx, 'رمز عبور باید بین ۸ تا ۵۱۲ کاراکتر باشد');
   }
   db.setPassword(m.id, next);
   db.logActivity(u.id, u.full_name, 'رمز عبور شاگرد را بازنشانی کرد', m.full_name);
+  logSecurityEvent('member_password_reset', { scope: 'coach', userId: u.id, ip: getClientIp(ctx.req), route: '/api/members/:id/password', status: 200 });
   ctx.json({ ok: true });
 });
 
 app.delete('/api/members/:id', (ctx) => {
   const u = needCoach(ctx);
   if (!u) return;
+  if (!requireCoachReauth(ctx, u)) return;
   const id = parseId(ctx.params.id);
   if (!id) return bad(ctx, 'شناسه شاگرد نامعتبر است');
   const m = db.findById(id);
@@ -707,6 +899,7 @@ app.delete('/api/members/:id', (ctx) => {
   if (!memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
   db.deleteMemberCascade(m.id, u.id);
   db.logActivity(u.id, u.full_name, 'شاگرد را حذف کرد', m.full_name);
+  logSecurityEvent('member_deleted', { scope: 'coach', userId: u.id, ip: getClientIp(ctx.req), route: '/api/members/:id', status: 200 });
   ctx.json({ ok: true });
 });
 
@@ -728,6 +921,7 @@ app.post('/api/members/:id/impersonate', (ctx) => {
 app.post('/api/members/:id/remind', (ctx) => {
   const u = needCoach(ctx);
   if (!u) return;
+  if (!rateLimit('coach-remind:' + u.id, 30, 600000)) return bad(ctx, 'تعداد ارسال یادآوری بیش از حد است؛ کمی صبر کنید', 429);
   const id = parseId(ctx.params.id);
   if (!id) return bad(ctx, 'شناسه شاگرد نامعتبر است');
   const m = db.findById(id);
@@ -825,6 +1019,11 @@ app.post('/api/attendance', (ctx) => {
   if (session_date > todayISODate()) return bad(ctx, 'امکان ثبت حضور و غیاب برای تاریخ آینده وجود ندارد');
 
   const classId = b.class_id ? parseId(b.class_id) : null;
+  if (classId) {
+    const disc = coachDisc(u);
+    const cls = academy.records('classes').find((c) => c.id === classId && (c.data.coach_id === u.id || (disc && c.data.discipline === disc)));
+    if (!cls) return bad(ctx, 'کلاس انتخاب‌شده در دسترسی شما نیست', 403);
+  }
   const entries = Array.isArray(b.entries)
     ? b.entries
     : (b.user_id ? [{ user_id: b.user_id, status: b.status, note: b.note }] : []);
@@ -1015,6 +1214,10 @@ app.post('/api/plans/:id/assign', (ctx) => {
   if (!id) return bad(ctx, 'شناسه تمرین نامعتبر است');
   const plan = db.getPlan(id);
   if (!plan) return bad(ctx, 'تمرین پیدا نشد', 404);
+  const disc = coachDisc(u);
+  if (disc && plan.sport && plan.sport !== disc && plan.author_id !== u.id) {
+    return bad(ctx, 'دسترسی به تمرین رشتهٔ دیگر مجاز نیست', 403);
+  }
   const ids = Array.isArray((ctx.body || {}).member_ids) ? ctx.body.member_ids.map(parseId).filter(Boolean) : [];
   for (const uid of ids) {
     const m = db.findById(uid);
@@ -1234,7 +1437,7 @@ app.delete('/api/progress/:id', (ctx) => {
   const row = db.get('SELECT * FROM progress WHERE id = ?', id);
   if (!row) return bad(ctx, 'رکورد پیدا نشد', 404);
   const m = db.findById(row.user_id);
-  if (m && !memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
+  if (!m || !memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
   db.deleteProgress(row.id);
   db.logActivity(u.id, u.full_name, 'یک رکورد پیشرفت را حذف کرد', null);
   ctx.json({ ok: true });
@@ -1315,6 +1518,8 @@ app.get('/api/export/progress', (ctx) => {
 app.get('/api/export/members', (ctx) => {
   const u = needCoach(ctx);
   if (!u) return;
+  if (!requireCoachReauth(ctx, u)) return;
+  logSecurityEvent('export_members', { scope: 'coach', userId: u.id, ip: getClientIp(ctx.req), route: '/api/export/members', status: 200 });
   const j = todayJalali();
   const rows = filterMembersForCoach(u, db.listMembers());
   const header = ['نام شاگرد', 'نام کاربری', 'رشته', 'کمربند', 'موبایل', 'وضعیت حساب', `میانگین ${j.jy}`, 'تمرین باز', 'غیبت متوالی', 'نیاز به پیگیری'];
@@ -1394,13 +1599,24 @@ app.put('/api/announcements/:id', (ctx) => {
   if (!id) return bad(ctx, 'شناسه اطلاعیه نامعتبر است');
   const a = db.getAnnouncement(id);
   if (!a) return bad(ctx, 'اطلاعیه پیدا نشد', 404);
+  const disc = coachDisc(u);
+  if (disc && a.author_id !== u.id) {
+    return bad(ctx, 'فقط نویسندهٔ اطلاعیه یا مدیریت مجاز به ویرایش آن است', 403);
+  }
   const b = ctx.body || {};
   const patch = {};
   if (b.title !== undefined) patch.title = sanitize(String(b.title), 180);
   if (b.body !== undefined) patch.body = sanitize(String(b.body), 4000);
   if (b.category !== undefined) patch.category = sanitize(String(b.category), 50);
   if (b.pinned !== undefined) patch.pinned = b.pinned ? 1 : 0;
-  if (b.member_ids !== undefined) patch.targets = Array.isArray(b.member_ids) ? b.member_ids.map(parseId).filter(Boolean) : [];
+  if (b.member_ids !== undefined) {
+    const targets = Array.isArray(b.member_ids) ? b.member_ids.map(parseId).filter(Boolean) : [];
+    for (const uid of targets) {
+      const m = db.findById(uid);
+      if (m && !memberMatchesCoach(u, m)) return bad(ctx, `شاگرد در رشتهٔ ${disc} نیست`, 403);
+    }
+    patch.targets = targets;
+  }
   const updated = db.updateAnnouncement(a.id, patch);
   db.logActivity(u.id, u.full_name, 'اطلاعیه را ویرایش کرد', updated.title);
   ctx.json({ ok: true, announcement: updated });
@@ -1413,6 +1629,10 @@ app.delete('/api/announcements/:id', (ctx) => {
   if (!id) return bad(ctx, 'شناسه اطلاعیه نامعتبر است');
   const a = db.getAnnouncement(id);
   if (!a) return bad(ctx, 'اطلاعیه پیدا نشد', 404);
+  const disc = coachDisc(u);
+  if (disc && a.author_id !== u.id) {
+    return bad(ctx, 'فقط نویسندهٔ اطلاعیه یا مدیریت مجاز به حذف آن است', 403);
+  }
   db.deleteAnnouncement(a.id);
   db.logActivity(u.id, u.full_name, 'اطلاعیه را حذف کرد', a.title);
   ctx.json({ ok: true });
@@ -1421,6 +1641,7 @@ app.delete('/api/announcements/:id', (ctx) => {
 app.post('/api/messages', (ctx) => {
   const u = needCoach(ctx);
   if (!u) return;
+  if (!rateLimit('coach-msg:' + u.id, 20, 300000)) return bad(ctx, 'تعداد ارسال پیام بیش از حد است؛ کمی صبر کنید', 429);
   const b = ctx.body || {};
   const title = sanitize(String(b.title || '').trim(), 160);
   if (!title) return bad(ctx, 'عنوان پیام الزامی است');
@@ -1473,7 +1694,25 @@ app.get('/v1/plans', (ctx) => {
 app.get('/v1/stats', (ctx) => {
   const u = coachOrApiKey(ctx);
   if (!u) return ctx.json({ ok: false, error: 'unauthorized' }, 401);
-  ctx.json({ ok: true, stats: db.stats() });
+  const disc = coachDisc(u);
+  const baseStats = db.stats();
+  if (!disc) return ctx.json({ ok: true, stats: baseStats });
+  const scopedMembers = filterMembersForCoach(u, db.listMembers());
+  const activeMembers = scopedMembers.filter((m) => m.active);
+  const j = todayJalali();
+  const thisMonth = scopedMembers.filter((m) => {
+    const r = db.progressRow(m.id, j.jy, j.jm);
+    return r && r.verified;
+  }).length;
+  ctx.json({
+    ok: true,
+    stats: {
+      ...baseStats,
+      members: scopedMembers.length,
+      activeMembers: activeMembers.length,
+      thisMonth
+    }
+  });
 });
 
 app.get('/v1/progress/:userId', (ctx) => {
@@ -1498,6 +1737,8 @@ app.get('/v1/announcements', (ctx) => {
 academy.mount(app, { role: 'coach', user: coach });
 academy.mount(app, { admin: true });
 
+const stopBackupScheduler = backup.startDailyBackupScheduler(db);
+
 const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`پنل مربی: http://localhost:${PORT}`);
   console.log(`دیتابیس: ${db.DB_PATH}`);
@@ -1505,6 +1746,7 @@ const server = app.listen(PORT, '0.0.0.0', () => {
 });
 
 function closeGracefully() {
+  if (stopBackupScheduler) stopBackupScheduler();
   server.close(() => {
     db.closeDb();
     process.exit(0);

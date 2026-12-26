@@ -78,10 +78,6 @@
   <script src="ui/MagnifyingDock.js"></script>
   <script src="care.js?v=4"></script>
   <script src="dashboard.js?v=care-5"></script>
-  <script>
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('sw.js').catch(function(e) {});
-    }
-  </script>
+  <script src="sw-register.js"></script>
 </body>
 </html>

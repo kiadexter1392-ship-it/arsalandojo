@@ -39,6 +39,8 @@
       const err = new Error(data.error || `خطای سرور (${res.status})`);
       err.status = res.status;
       err.offline = Boolean(data.offline);
+      if (data.code) err.code = data.code;
+      if (data.has2fa !== undefined) err.has2fa = Boolean(data.has2fa);
       throw err;
     }
     return data;

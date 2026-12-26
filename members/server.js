@@ -8,13 +8,15 @@ const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { readPorts } = require('../shared/ports');
-const { createServer, rateLimit, sanitize, getClientIp, parseId } = require('../shared/server');
+const { createServer, rateLimit, setRateLimitStore, sanitize, getClientIp, parseId } = require('../shared/server');
 const db = require('../shared/db');
+setRateLimitStore(db.consumeRateLimit);
 const storage = require('../shared/storage');
 const authSession = require('../shared/auth-session');
 const { seedIfEmpty } = require('../shared/seed');
 const { JALALI_MONTHS, todayJalali, formatJalali, faNum, enNum, pad2 } = require('../shared/jalali');
-const { isAccountLocked, recordFailedLogin, clearFailedLogins, logSecurityEvent } = require('../shared/security');
+const { isAccountLocked, recordFailedLogin, clearFailedLogins, logSecurityEvent, setSecurityEventSink, isBotTrapTriggered, isSafeExternalHttpsUrl } = require('../shared/security');
+setSecurityEventSink(db.recordSecurityEvent);
 const cache = require('../shared/cache');
 
 const { member: PORT, coach: COACH_PORT } = readPorts();
@@ -229,7 +231,7 @@ app.get('/api/honours-showcase', (ctx) => {
         discipline: data.discipline || (coach && (coach.discipline || coach.style)) || 'عمومی',
         bio: data.bio || '',
         honours: data.honours || '',
-        video_url: data.video_url || '',
+        video_url: isSafeExternalHttpsUrl(data.video_url) ? data.video_url : '',
         coach_name: coach ? coach.full_name : 'مربی آکادمی',
         avatar_color: (coach && coach.avatar_color) || '#c9a462'
       };
@@ -331,7 +333,8 @@ async function verifyGoogleIdToken(idToken) {
   if (!verified || !email) {
     throw Object.assign(new Error('جیمیل حساب گوگل تایید نشده است'), { status: 401 });
   }
-  if (info.exp && Number(info.exp) * 1000 < Date.now() - 60000) {
+  if ((!info.exp && !process.env.ARSLAN_GOOGLE_VERIFY_URL) ||
+      (info.exp && Number(info.exp) * 1000 < Date.now() - 60000)) {
     throw Object.assign(new Error('اعتبار ورود گوگل منقضی شده است؛ لطفاً دوباره تلاش کنید'), { status: 401 });
   }
   return {
@@ -357,7 +360,7 @@ function doRegister(ctx, b) {
     }
     if (email && db.findByEmail(email)) return 'این جیمیل قبلاً ثبت شده است';
   }
-  if (typeof password !== 'string' || password.length < 6 || password.length > 512) return 'رمز عبور باید بین ۶ تا ۵۱۲ کاراکتر باشد';
+  if (typeof password !== 'string' || password.length < 8 || password.length > 512) return 'رمز عبور باید بین ۸ تا ۵۱۲ کاراکتر باشد';
   if (b.phone && !/^[0-9+\-\s]{7,15}$/.test(String(b.phone))) return 'شماره موبایل معتبر نیست';
   if (password !== b.password2) return 'تکرار رمز عبور مطابقت ندارد';
 
@@ -409,6 +412,10 @@ app.post('/api/register', (ctx) => {
     return bad(ctx, 'تعداد ثبت‌نام بیش از حد — لطفاً ۱۰ دقیقه صبر کنید', 429);
   }
   const b = ctx.body || {};
+  if (isBotTrapTriggered(b)) {
+    logSecurityEvent('honeypot_triggered', { scope: 'member', ip, route: '/api/register', method: 'POST', status: 400 });
+    return bad(ctx, 'درخواست نامعتبر است', 400);
+  }
   const err = doRegister(ctx, b);
   if (err) return bad(ctx, err);
   ctx.json({ ok: true, user: db.publicUser(db.findByUsername(String(b.username || '').trim().toLowerCase())) });
@@ -422,6 +429,11 @@ app.post('/register', (ctx) => {
     return;
   }
   const b = ctx.body || {};
+  if (isBotTrapTriggered(b)) {
+    logSecurityEvent('honeypot_triggered', { scope: 'member', ip, route: '/register', method: 'POST', status: 400 });
+    ctx.redirect('/?error=' + encodeURIComponent('درخواست نامعتبر است'));
+    return;
+  }
   const err = doRegister(ctx, b);
   if (err) {
     ctx.redirect('/?error=' + encodeURIComponent(err));
@@ -438,6 +450,11 @@ app.post('/login', (ctx) => {
     return;
   }
   const b = ctx.body || {};
+  if (isBotTrapTriggered(b)) {
+    logSecurityEvent('honeypot_triggered', { scope: 'member', ip, route: '/login', method: 'POST', status: 400 });
+    ctx.redirect('/?error=' + encodeURIComponent('درخواست نامعتبر است'));
+    return;
+  }
   const uname = String(b.username || '').trim().toLowerCase();
   const lock = isAccountLocked('member', uname);
   if (lock.locked) {
@@ -446,7 +463,10 @@ app.post('/login', (ctx) => {
     return;
   }
   const u = db.findByUsername(uname);
-  if (!u || u.role !== 'member' || !db.verifyPassword(b.password, u.password_hash, u.password_salt)) {
+  const passwordOk = (u && u.role === 'member')
+    ? db.verifyPassword(b.password, u.password_hash, u.password_salt)
+    : db.dummyVerifyPassword(b.password);
+  if (!passwordOk) {
     recordFailedLogin('member', uname, { ip });
     logSecurityEvent('login_failed', { scope: 'member', username: uname, ip, route: '/login', status: 401 });
     ctx.redirect('/?error=' + encodeURIComponent('نام کاربری یا رمز عبور اشتباه است'));
@@ -470,7 +490,12 @@ app.post('/api/login', (ctx) => {
     logSecurityEvent('rate_limited', { scope: 'member', ip, route: '/api/login', method: 'POST', status: 429 });
     return bad(ctx, 'تعداد تلاش بیش از حد — لطفاً ۵ دقیقه صبر کنید', 429);
   }
-  const { username, password } = ctx.body || {};
+  const body = ctx.body || {};
+  if (isBotTrapTriggered(body)) {
+    logSecurityEvent('honeypot_triggered', { scope: 'member', ip, route: '/api/login', method: 'POST', status: 400 });
+    return bad(ctx, 'درخواست نامعتبر است', 400);
+  }
+  const { username, password } = body;
   const uname = String(username || '').trim().toLowerCase();
   const lock = isAccountLocked('member', uname);
   if (lock.locked) {
@@ -478,7 +503,10 @@ app.post('/api/login', (ctx) => {
     return bad(ctx, 'این حساب موقتاً به دلیل تلاش ناموفق متعدد قفل شده است؛ لطفاً ۱۵ دقیقه بعد تلاش کنید', 429);
   }
   const u = db.findByUsername(uname);
-  if (!u || u.role !== 'member' || !db.verifyPassword(password, u.password_hash, u.password_salt)) {
+  const passwordOk = (u && u.role === 'member')
+    ? db.verifyPassword(password, u.password_hash, u.password_salt)
+    : db.dummyVerifyPassword(password);
+  if (!passwordOk) {
     recordFailedLogin('member', uname, { ip });
     logSecurityEvent('login_failed', { scope: 'member', username: uname, ip, route: '/api/login', status: 401 });
     return bad(ctx, 'نام کاربری یا رمز عبور اشتباه است', 401);
@@ -530,6 +558,32 @@ app.post('/api/logout', (ctx) => {
   if (u && !u.impersonated) db.clearUserPresence(u.id);
   authSession.signOut(ctx, app.cookieName, SITE);
   ctx.json({ ok: true });
+});
+
+app.get('/api/sessions', (ctx) => {
+  const u = needMember(ctx);
+  if (!u) return;
+  const sessions = db.listUserSessions(u.id, SITE, ctx.cookies[app.cookieName]);
+  ctx.json({ ok: true, sessions });
+});
+
+app.delete('/api/sessions/:id', (ctx) => {
+  const u = needMember(ctx);
+  if (!u) return;
+  if (u.impersonated) return bad(ctx, 'این عملیات در حالت مشاهدهٔ مربی مجاز نیست', 403);
+  const removed = db.revokeUserSessionById(u.id, SITE, ctx.params.id);
+  if (!removed) return bad(ctx, 'نشست پیدا نشد', 404);
+  logSecurityEvent('session_revoked', { scope: 'member', userId: u.id, ip: getClientIp(ctx.req), route: '/api/sessions/:id', status: 200 });
+  ctx.json({ ok: true, removed });
+});
+
+app.post('/api/sessions/revoke-others', (ctx) => {
+  const u = needMember(ctx);
+  if (!u) return;
+  if (u.impersonated) return bad(ctx, 'این عملیات در حالت مشاهدهٔ مربی مجاز نیست', 403);
+  const removed = db.revokeOtherSessions(u.id, SITE, ctx.cookies[app.cookieName]);
+  logSecurityEvent('sessions_revoked_others', { scope: 'member', userId: u.id, ip: getClientIp(ctx.req), route: '/api/sessions/revoke-others', count: removed, status: 200 });
+  ctx.json({ ok: true, removed });
 });
 
 app.post('/api/presence', (ctx) => {
@@ -688,7 +742,7 @@ app.post('/api/password', (ctx) => {
   }
   const { current, next } = ctx.body || {};
   if (!db.verifyPassword(current, u.password_hash, u.password_salt)) return bad(ctx, 'رمز فعلی درست نیست');
-  if (typeof next !== 'string' || next.length < 6 || next.length > 512) return bad(ctx, 'رمز جدید باید بین ۶ تا ۵۱۲ کاراکتر باشد');
+  if (typeof next !== 'string' || next.length < 8 || next.length > 512) return bad(ctx, 'رمز جدید باید بین ۸ تا ۵۱۲ کاراکتر باشد');
   db.setPassword(u.id, next);
   authSession.signIn(ctx, u.id, SITE, app.cookieName);
   ctx.json({ ok: true });
@@ -705,6 +759,7 @@ app.get('/api/plans', (ctx) => {
 app.put('/api/assignments/:id', (ctx) => {
   const u = needMember(ctx);
   if (!u) return;
+  if (!rateLimit('assign-upd:' + u.id, 60, 300000)) return bad(ctx, 'تعداد درخواست بیش از حد است؛ کمی صبر کنید', 429);
   const id = parseId(ctx.params.id);
   if (!id) return bad(ctx, 'شناسه تمرین نامعتبر است');
   const { status, note } = ctx.body || {};
@@ -744,6 +799,7 @@ app.get('/api/progress', (ctx) => {
 app.post('/api/self-report', (ctx) => {
   const u = needMember(ctx);
   if (!u) return;
+  if (!rateLimit('self-rep:' + u.id, 20, 600000)) return bad(ctx, 'تعداد ثبت خودارزیابی بیش از حد است؛ کمی صبر کنید', 429);
   const b = ctx.body || {};
   const year = b.year === undefined ? todayJalali().jy : Number(b.year);
   const month = b.month === undefined ? todayJalali().jm : Number(b.month);
@@ -775,6 +831,13 @@ app.post('/api/announcements/:id/read', (ctx) => {
   if (!u) return;
   const id = parseId(ctx.params.id);
   if (!id) return bad(ctx, 'شناسه اطلاعیه نامعتبر است');
+  const allowed = db.get(
+    `SELECT a.id FROM announcements a
+     LEFT JOIN announcement_targets t ON t.announcement_id = a.id AND t.user_id = ?
+     WHERE a.id = ? AND a.verified = 1 AND (a.target_all = 1 OR t.user_id IS NOT NULL)`,
+    u.id, id
+  );
+  if (!allowed) return bad(ctx, 'اطلاعیه پیدا نشد', 404);
   db.markAnnouncementRead(id, u.id);
   ctx.json({ ok: true });
 });

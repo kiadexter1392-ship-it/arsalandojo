@@ -18,6 +18,12 @@ function maskIdentifier(raw) {
   return s.slice(0, 2) + '***' + (s.length > 4 ? s.slice(-1) : '');
 }
 
+let _securityEventSink = null;
+
+function setSecurityEventSink(fn) {
+  _securityEventSink = typeof fn === 'function' ? fn : null;
+}
+
 function logSecurityEvent(event, details = {}) {
   const safe = {
     ts: new Date().toISOString(),
@@ -31,6 +37,9 @@ function logSecurityEvent(event, details = {}) {
     }
   }
   if (details.username !== undefined) safe.account = maskIdentifier(details.username);
+  if (_securityEventSink) {
+    try { _securityEventSink(safe); } catch { /* never block request flow */ }
+  }
   if (process.env.DOJO_QUIET_SECURITY_LOG !== '1') {
     console.warn('[SECURITY]', JSON.stringify(safe));
   }
@@ -120,12 +129,25 @@ function isSafeExternalHttpsUrl(raw, allowedHosts = null) {
   }
 }
 
+/**
+ * بررسی فیلد تله (Honeypot) برای شناسایی ربات‌های خودکار.
+ * اگر فیلد مخفی «tale» پر شده باشد، ارسال فرم مسدود می‌شود.
+ */
+function isBotTrapTriggered(body) {
+  if (!body || typeof body !== 'object') return false;
+  const val = body.tale;
+  if (val === undefined || val === null) return false;
+  return String(val).trim().length > 0;
+}
+
 module.exports = {
   logSecurityEvent,
+  setSecurityEventSink,
   maskIdentifier,
   isAccountLocked,
   recordFailedLogin,
   clearFailedLogins,
   isSafeRedirectPath,
-  isSafeExternalHttpsUrl
+  isSafeExternalHttpsUrl,
+  isBotTrapTriggered
 };

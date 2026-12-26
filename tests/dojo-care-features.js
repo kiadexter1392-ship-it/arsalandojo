@@ -216,6 +216,8 @@ const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
       return { status: res.status, buf, text: buf.toString('utf8') };
     }
 
+    assert.equal((await fetchCsv('/coach/api/export/members', coachCookie)).status, 403);
+    assert.equal((await api('/coach/api/security/confirm', { password: 'arsalan123' }, coachCookie)).status, 200);
     const memCsv = await fetchCsv('/coach/api/export/members', coachCookie);
     assert.equal(memCsv.status, 200);
     assert.deepEqual([...memCsv.buf.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
@@ -269,7 +271,8 @@ const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
     assert.ok(!JSON.stringify(faqRes.body).includes('۱۲ هر ماه') && !JSON.stringify(faqRes.body).includes('دوازدهم'));
 
     const homeHtml = await (await fetch(base + '/')).text();
-    assert.ok(!homeHtml.includes('d.pricing.slice(0, 6)'), 'index.html must not truncate disciplines');
+    const landingJs = await (await fetch(base + '/landing.js')).text();
+    assert.ok(!homeHtml.includes('d.pricing.slice(0, 6)') && !landingJs.includes('d.pricing.slice(0, 6)'), 'landing must not truncate disciplines');
     assert.match(homeHtml, /class="number"\s+dir="ltr"/);
     assert.match(homeHtml, /id="openPaymentBtn"/);
     assert.match(homeHtml, /https:\/\/ble\.ir\/ArsalanDojosportsacademy/);
@@ -278,7 +281,8 @@ const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
     assert.match(homeHtml, /ویترین افتخارات مربیان/);
     assert.match(homeHtml, /ارسال فیش واریزی/);
     assert.match(homeHtml, /ui\/icons\/club-logo\.png/);
-    assert.match(homeHtml, /\/panel\?view=payment/);
+    assert.match(homeHtml, /src="[^"]*landing\.js(\?[^"]*)?"/);
+    assert.match(landingJs, /\/panel\?view=payment/);
     assert.ok(!homeHtml.includes('۱۲ هر ماه') && !homeHtml.includes('مهلت پرداخت'));
     assert.ok(!homeHtml.includes('تمرینت رو دنبال کن'));
     assert.ok(!homeHtml.includes('چرا ارسلان دوجو؟'));

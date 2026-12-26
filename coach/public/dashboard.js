@@ -5,9 +5,75 @@
   'use strict';
 
   const {
-    api, toast, modal, closeModal, confirmBox, esc, fa, STATUS, METRICS, heatClass,
+    api: rawApi, toast, modal, closeModal, confirmBox, esc, fa, STATUS, METRICS, heatClass,
     avatar, nl2br, downloadFile, PATH_PREFIX, svg, renderJalaliPicker, bindJalaliPickers, renderDualCharts
   } = UI;
+
+  function promptCoachReauth(has2fa) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        closeModal();
+        resolve(val);
+      };
+      modal({
+        title: 'تأیید مجدد هویت برای کار حساس',
+        body: `
+          <p class="small muted" style="margin-top:0">برای محافظت از اطلاعات باشگاه، رمز عبور خود را دوباره وارد کنید (تا ۱۵ دقیقه اعتبار دارد).</p>
+          <form id="coachReauthForm" class="col" style="gap:10px">
+            <div class="field"><label>رمز عبور فعلی مربی</label><input type="password" name="password" class="en" required autocomplete="current-password"></div>
+            ${has2fa ? '<div class="field"><label>کد ۶ رقمی تأیید دومرحله‌ای یا بازیابی</label><input type="text" name="code" class="en" dir="ltr" inputmode="numeric" required placeholder="123456"></div>' : ''}
+            <div id="coachReauthErr" class="small" style="color:var(--red,#e11d48)"></div>
+          </form>`,
+        actions: [
+          { label: 'انصراف', class: 'ghost', onClick: () => done(false) },
+          {
+            label: 'تأیید و ادامه',
+            class: 'primary',
+            onClick: async () => {
+              const form = document.getElementById('coachReauthForm');
+              const errBox = document.getElementById('coachReauthErr');
+              if (!form) return done(false);
+              if (!form.password.value) { if (errBox) errBox.textContent = 'رمز عبور را وارد کنید'; return; }
+              try {
+                await rawApi('/api/security/confirm', {
+                  method: 'POST',
+                  body: {
+                    password: form.password.value,
+                    code: form.code ? form.code.value.trim() : undefined
+                  }
+                });
+                toast('هویت تأیید شد ✓', 'ok');
+                done(true);
+              } catch (e) {
+                if (errBox) errBox.textContent = e.message || 'تأیید انجام نشد';
+              }
+            }
+          }
+        ]
+      });
+    });
+  }
+
+  async function ensureCoachReauth() {
+    const st = await rawApi('/api/security/status');
+    if (st && st.reauthValid) return true;
+    return promptCoachReauth(Boolean(st && st.has2fa));
+  }
+
+  async function api(path, options = {}) {
+    try {
+      return await rawApi(path, options);
+    } catch (err) {
+      if (err && err.code === 'reauth_required' && !options._reauthRetried) {
+        const ok = await promptCoachReauth(Boolean(err.has2fa));
+        if (ok) return rawApi(path, { ...options, _reauthRetried: true });
+      }
+      throw err;
+    }
+  }
   const J = window.Jalali;
   const isKarate = (v) => { const s = String(v || '').trim().toLowerCase(); return !!s && (s.includes('کاراته') || s.includes('karate')); };
 
@@ -486,8 +552,12 @@
     document.getElementById('presenceFilter').addEventListener('change', (e) => { state.memberPresence = e.target.value; draw(); });
     document.getElementById('activeFilter').addEventListener('change', (e) => { state.memberActive = e.target.value; draw(); });
     document.getElementById('followupFilter').addEventListener('change', (e) => { state.memberFollowup = e.target.value; draw(); });
-    document.getElementById('exportMembersCsv').addEventListener('click', () => {
-      downloadFile('/api/export/members', 'members.csv');
+    document.getElementById('exportMembersCsv').addEventListener('click', async () => {
+      try {
+        const ok = await ensureCoachReauth();
+        if (!ok) return;
+        downloadFile('/api/export/members', 'members.csv');
+      } catch (err) { toast(err.message, 'warn', 5000); }
     });
     document.getElementById('addMemberBtn').addEventListener('click', () => memberForm());
   }
@@ -533,7 +603,7 @@
             <div class="field"><label>تاریخ دقیق تولد (شمسی)</label>${renderJalaliPicker('birth_date', existing ? existing.birth_date : null, { minYear: 1320 })}</div>
             <div class="field"><label for="mBloodGroup">گروه خونی</label><select id="mBloodGroup" name="blood_group" dir="ltr"><option value="">نامشخص</option>${UI.BLOOD_GROUPS.map(group => `<option ${existing && existing.blood_group === group ? 'selected' : ''}>${group}</option>`).join('')}</select></div>
           </div>
-          ${isEdit ? '' : `<div class="field"><label>رمز عبور اولیه</label><input name="password" class="en" placeholder="رمز اولیه را وارد کنید" required minlength="6"><div class="tiny">شاگرد می‌تواند بعداً از پنل خودش رمز را عوض کند.</div></div>`}
+          ${isEdit ? '' : `<div class="field"><label>رمز عبور اولیه (حداقل ۸ حرف)</label><input name="password" class="en" placeholder="رمز اولیه را وارد کنید" required minlength="8"><div class="tiny">شاگرد می‌تواند بعداً از پنل خودش رمز را عوض کند.</div></div>`}
           <div class="field"><label>یادداشت مربی</label><textarea name="notes" placeholder="مثلاً: روی انعطاف بیشتر کار کند">${esc(existing ? existing.notes || '' : '')}</textarea></div>
           ${isEdit ? `<label class="check"><input type="checkbox" name="active" ${existing.active ? 'checked' : ''}> حساب کاربری فعال باشد</label>` : ''}
         </form>`,
@@ -737,7 +807,7 @@
     modal({
       title: 'بازنشانی رمز عبور',
       body: `<p class="muted small">رمز جدید برای <b>${esc(m.full_name)}</b>:</p>
-        <div class="field"><input id="np" class="en" placeholder="رمز جدید را وارد کنید" required minlength="6"></div>`,
+        <div class="field"><input id="np" class="en" placeholder="رمز جدید (حداقل ۸ حرف)" required minlength="8"></div>`,
       actions: [
         { label: 'انصراف', class: 'ghost', onClick: closeModal },
         {
@@ -1572,9 +1642,19 @@
             <div class="card-head"><div class="card-title"><span class="dot" style="background:var(--gold)"></span> تغییر رمز عبور</div></div>
             <form id="passForm" class="col" style="gap:12px">
               <div class="field"><label>رمز فعلی</label><input type="password" name="current" class="en" required></div>
-              <div class="field"><label>رمز جدید</label><input type="password" name="next" class="en" required minlength="6"></div>
+              <div class="field"><label>رمز جدید (حداقل ۸ حرف)</label><input type="password" name="next" class="en" required minlength="8"></div>
               <div><button class="btn gold" type="submit">تغییر رمز</button></div>
             </form>
+          </div>
+
+          <div class="card" id="coachTwoFaCard">
+            <div class="card-head"><div class="card-title"><span class="dot" style="background:var(--primary)"></span> تأیید دومرحله‌ای (2FA)</div></div>
+            <div id="coachTwoFaBody" class="small muted">در حال بررسی وضعیت...</div>
+          </div>
+
+          <div class="card" id="coachSessionsCard">
+            <div class="card-head"><div class="card-title"><span class="dot" style="background:var(--gold)"></span> دستگاه‌ها و نشست‌های فعال</div></div>
+            <div id="coachSessionsBody" class="small muted">در حال بررسی نشست‌ها...</div>
           </div>
 
           <div class="card">
@@ -1608,6 +1688,117 @@
         e.target.reset();
       } catch (err) { toast(err.message, 'warn', 5000); }
     });
+
+    const twoFaBody = box.querySelector('#coachTwoFaBody');
+    async function loadCoachTwoFa() {
+      if (!twoFaBody) return;
+      try {
+        const st = await api('/api/2fa/status');
+        if (st.enabled) {
+          twoFaBody.innerHTML = `
+            <p style="margin:0 0 10px">وضعیت: <strong style="color:var(--green)">فعال ✓</strong> · کدهای بازیابی باقی‌مانده: <strong>${fa(st.recoveryRemaining || 0)}</strong></p>
+            <form id="twoFaDisableForm" class="col" style="gap:8px">
+              <div class="field"><label>رمز فعلی</label><input type="password" name="password" class="en" required></div>
+              <div class="field"><label>کد ۶ رقمی یا کد بازیابی</label><input type="text" name="code" class="en" dir="ltr" required placeholder="123456"></div>
+              <div><button class="btn ghost" type="submit">غیرفعال کردن 2FA</button></div>
+            </form>`;
+          twoFaBody.querySelector('#twoFaDisableForm').addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            try {
+              await api('/api/2fa/disable', { method: 'POST', body: { password: ev.target.password.value, code: ev.target.code.value.trim() } });
+              toast('تأیید دومرحله‌ای غیرفعال شد', 'ok');
+              loadCoachTwoFa();
+            } catch (err) { toast(err.message, 'warn', 5000); }
+          });
+        } else {
+          twoFaBody.innerHTML = `
+            <p style="margin:0 0 10px">برای محافظت بیشتر از حساب مربی، برنامه احراز هویت (مثل Google Authenticator یا Authy) را فعال کنید.</p>
+            <button type="button" class="btn primary" id="twoFaStartBtn">راه‌اندازی تأیید دومرحله‌ای</button>
+            <div id="twoFaSetupBox"></div>`;
+          twoFaBody.querySelector('#twoFaStartBtn').addEventListener('click', async () => {
+            try {
+              const s = await api('/api/2fa/setup', { method: 'POST', body: {} });
+              const sb = twoFaBody.querySelector('#twoFaSetupBox');
+              sb.innerHTML = `
+                <div style="margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:10px">
+                  <div class="tiny" style="margin-bottom:6px">این کلید را در برنامه احراز هویت وارد کنید:</div>
+                  <div dir="ltr" style="font-family:ui-monospace,monospace;font-weight:700;font-size:14px;word-break:break-all;margin-bottom:8px">${esc(s.secretFormatted || s.secret)}</div>
+                  <button type="button" class="btn ghost" id="copyTwoFaSecretBtn" style="margin-bottom:10px">کپی کلید راه‌اندازی</button>
+                  <form id="twoFaEnableForm" class="col" style="gap:8px">
+                    <div class="field"><label>کد ۶ رقمی نمایش‌داده‌شده در برنامه</label><input type="text" name="code" class="en" dir="ltr" inputmode="numeric" maxlength="10" required placeholder="123456"></div>
+                    <div><button type="submit" class="btn gold">تأیید و فعال‌سازی</button></div>
+                  </form>
+                </div>`;
+              sb.querySelector('#copyTwoFaSecretBtn').addEventListener('click', () => {
+                navigator.clipboard.writeText(s.secret).then(() => toast('کلید کپی شد', 'ok')).catch(() => toast('کپی ناموفق بود', 'warn'));
+              });
+              sb.querySelector('#twoFaEnableForm').addEventListener('submit', async (ev) => {
+                ev.preventDefault();
+                try {
+                  const res = await api('/api/2fa/enable', { method: 'POST', body: { code: ev.target.code.value.trim() } });
+                  const codes = Array.isArray(res.recoveryCodes) ? res.recoveryCodes : [];
+                  modal({
+                    title: 'کدهای بازیابی یک‌بارمصرف',
+                    body: `<p class="small">این کدها فقط همین یک بار نمایش داده می‌شوند. آن‌ها را در جای امن نگه دارید:</p><div dir="ltr" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-family:ui-monospace,monospace;font-weight:700">${codes.map((c) => `<div style="padding:8px;border:1px solid var(--line);border-radius:8px;text-align:center">${esc(c)}</div>`).join('')}</div>`,
+                    actions: [{ label: 'ذخیره کردم', class: 'primary', onClick: closeModal }]
+                  });
+                  toast('تأیید دومرحله‌ای فعال شد ✓', 'ok');
+                  loadCoachTwoFa();
+                } catch (err) { toast(err.message, 'warn', 5000); }
+              });
+            } catch (err) { toast(err.message, 'warn', 5000); }
+          });
+        }
+      } catch {
+        twoFaBody.textContent = 'دریافت وضعیت تأیید دومرحله‌ای انجام نشد.';
+      }
+    }
+    loadCoachTwoFa();
+
+    const sessionsBody = box.querySelector('#coachSessionsBody');
+    async function loadCoachSessions() {
+      if (!sessionsBody) return;
+      try {
+        const res = await api('/api/sessions');
+        const list = Array.isArray(res.sessions) ? res.sessions : [];
+        const hasOthers = list.some((s) => !s.isCurrent);
+        sessionsBody.innerHTML = list.length ? `
+          <div class="col" style="gap:8px">
+            ${list.map((s) => `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border:1px solid var(--line);border-radius:10px;flex-wrap:wrap">
+                <div>
+                  <div style="font-weight:600;color:var(--ink)">${esc(s.deviceLabel || 'مرورگر وب')} ${s.isCurrent ? '<span class="tag ok">دستگاه فعلی</span>' : ''}</div>
+                  <div class="tiny muted">IP: <span dir="ltr">${esc(s.ipHint || 'نامشخص')}</span> · آخرین فعالیت: ${esc(J.formatJalaliDateTime ? J.formatJalaliDateTime(s.lastUsedAt) : J.formatJalali(s.lastUsedAt))}</div>
+                </div>
+                ${s.isCurrent ? '' : `<button type="button" class="btn ghost small" data-revoke-session="${esc(s.id)}">خروج</button>`}
+              </div>
+            `).join('')}
+            ${hasOthers ? '<div><button type="button" class="btn ghost" id="coachRevokeOthersBtn">خروج از همه دستگاه‌های دیگر</button></div>' : ''}
+          </div>` : 'نشست فعالی پیدا نشد.';
+        sessionsBody.querySelectorAll('[data-revoke-session]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            try {
+              await api('/api/sessions/' + encodeURIComponent(btn.dataset.revokeSession), { method: 'DELETE' });
+              toast('نشست انتخاب‌شده خارج شد', 'ok');
+              loadCoachSessions();
+            } catch (err) { toast(err.message, 'warn', 5000); }
+          });
+        });
+        const revokeAllBtn = sessionsBody.querySelector('#coachRevokeOthersBtn');
+        if (revokeAllBtn) {
+          revokeAllBtn.addEventListener('click', async () => {
+            try {
+              const r = await api('/api/sessions/revoke-others', { method: 'POST', body: {} });
+              toast(`${fa(r.removed || 0)} دستگاه دیگر خارج شد`, 'ok');
+              loadCoachSessions();
+            } catch (err) { toast(err.message, 'warn', 5000); }
+          });
+        }
+      } catch {
+        sessionsBody.textContent = 'دریافت لیست دستگاه‌های فعال انجام نشد.';
+      }
+    }
+    loadCoachSessions();
   }
 
   /* -------------------------------- اعلان‌ها ------------------------------- */

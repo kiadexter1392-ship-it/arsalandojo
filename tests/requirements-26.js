@@ -292,10 +292,14 @@ async function freePort() {
     assert.equal(showcaseList.status, 200);
     assert.ok(showcaseList.body.items.some((it) => it.title === 'قهرمانی کشور'));
 
-    // #3: Member deletion across Coach & Admin panels
+    // #3: Member deletion across Coach & Admin panels (protected by re-auth)
     const tempK = await req('/coach/api/members', 'POST', { full_name: 'حذف تستی', username: 'del_req26', password: 'password123', discipline: 'کاراته' }, coachCookie);
     assert.equal(tempK.status, 200);
+    assert.equal((await req('/coach/api/members/' + tempK.body.member.id, 'DELETE', undefined, coachCookie)).status, 403);
+    assert.equal((await req('/coach/api/security/confirm', 'POST', { password: 'arsalan123' }, coachCookie)).status, 200);
     assert.equal((await req('/coach/api/members/' + tempK.body.member.id, 'DELETE', undefined, coachCookie)).status, 200);
+    assert.equal((await req('/admin/api/users/' + boxerId, 'DELETE', undefined, adminCookie, { 'X-Academy-Request': '1' })).status, 403);
+    assert.equal((await req('/admin/api/security/confirm', 'POST', { password: 'Req26Admin#Password' }, adminCookie, { 'X-Academy-Request': '1' })).status, 200);
     assert.equal((await req('/admin/api/users/' + boxerId, 'DELETE', undefined, adminCookie, { 'X-Academy-Request': '1' })).status, 200);
 
     console.log('PASS: All 26 requirements + transparent club logo verified end-to-end');
