@@ -126,6 +126,9 @@
           setMode('2fa');
           return;
         }
+        if (data.password_upgrade_recommended) {
+          try { sessionStorage.setItem('pw_upgrade_hint', '1'); } catch (_) {}
+        }
         flushAndroidCookies();
         location.href = (data.redirect || 'dashboard').replace(/^\/+/, '');
       } catch (e) {

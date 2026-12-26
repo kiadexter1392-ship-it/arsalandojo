@@ -322,7 +322,7 @@ async function main() {
         authorization: 'Bearer spoofed-non-v1',
         'sec-fetch-site': 'cross-site'
       },
-      body: JSON.stringify({ full_name: 'CSRF Probe', username: 'csrfprobe1', password: 'password123' })
+      body: JSON.stringify({ full_name: 'CSRF Probe', username: 'csrfprobe1', password: 'DojoTest#2026' })
     });
     assert.equal(csrfBypassRes.status, 403, 'Bearer/x-api-key must not bypass CSRF on cookie-authenticated /api/* routes');
 
@@ -332,7 +332,7 @@ async function main() {
       body: JSON.stringify({
         full_name: 'CSS Probe',
         username: 'cssprobe1',
-        password: 'password123',
+        password: 'DojoTest#2026',
         avatar_color: '#000;background:url(https://evil.example)'
       })
     });

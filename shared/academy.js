@@ -8,9 +8,12 @@ const totp = require('./totp');
 const schema = require('./academy-schema');
 const { todayJalali, toJalali, enNum, parseAnyToIso, formatJalaliShort, formatJalaliDateTime, JALALI_MONTHS, faNum } = require('./jalali');
 const { rateLimit, sanitize, getClientIp, parseId, isValidHostHeader } = require('./server');
-const { isAccountLocked, recordFailedLogin, clearFailedLogins, logSecurityEvent, setSecurityEventSink, isBotTrapTriggered } = require('./security');
+const { isAccountLocked, recordFailedLogin, clearFailedLogins, logSecurityEvent, setSecurityEventSink, setSecurityAlertSink, setLockoutStore, validateNewPassword, isBotTrapTriggered } = require('./security');
+const alerts = require('./alerts');
 const backup = require('./backup');
 setSecurityEventSink(db.recordSecurityEvent);
+setSecurityAlertSink(alerts.maybeSendSecurityAlert);
+setLockoutStore({ get: db.getLockout, set: db.setLockout, del: db.clearLockout });
 const cache = require('./cache');
 const SPORTS = ['کاراته','کراسفیت','بوکس','ژیمناستیک','موی تای'];
 // Administrative operations never appear in student/coach services, even read-only.
@@ -107,7 +110,8 @@ function registerCoachWithInvite(rawCode, payload) {
   const password = b.password;
   if (full_name.length < 3) fail('نام و نام خانوادگی کامل را وارد کنید');
   if (!/^[a-zA-Z0-9._-]{3,20}$/.test(username)) fail('نام کاربری باید انگلیسی، بدون فاصله و بین ۳ تا ۲۰ حرف باشد');
-  if (typeof password !== 'string' || password.length < 8 || password.length > 512) fail('رمز عبور باید بین ۸ تا ۵۱۲ کاراکتر باشد');
+  const pwErr = validateNewPassword(password, { username });
+  if (pwErr) fail(pwErr);
   if (b.password2 !== undefined && password !== b.password2) fail('تکرار رمز عبور مطابقت ندارد');
   const phone = b.phone ? sanitize(String(b.phone).trim(), 20) : null;
   if (phone && !/^[+0-9\s-]{7,20}$/.test(phone)) fail('شماره تماس معتبر نیست');
@@ -846,10 +850,26 @@ function mount(app, options) {
       const rows = db.listSecurityEvents({ limit, event }).map(r => ({ ...r, created_at_jalali: formatJalaliDateTime(r.created_at) }));
       ctx.json({ ok: true, stats: db.securityEventStats(), rows });
     });
+    app.get(base+'/security/alerts-status', ctx => {
+      auth(ctx);
+      ctx.json({ ok: true, ...alerts.getAlertsStatus() });
+    });
+    app.post(base+'/security/alerts-test', async ctx => {
+      mutating(ctx);
+      const u = auth(ctx);
+      if (!requireAdminReauth(ctx, u)) return;
+      if (!rateLimit('admin-alert-test:' + u.id, 4, 300000)) {
+        fail('تعداد ارسال پیام تست زیاد است؛ کمی صبر کنید', 429);
+      }
+      const res = await alerts.sendTestAlert(u.full_name || u.username);
+      if (!res.ok) return ctx.json({ ok: false, error: res.error }, 400);
+      logSecurityEvent('alert_test_sent', { scope: 'admin', userId: u.id, ip: getClientIp(ctx.req), route: base + '/security/alerts-test', status: 200 });
+      ctx.json({ ok: true });
+    });
     app.get(base+'/backups', ctx => {
       auth(ctx);
       const backups = backup.listEncryptedBackups(db).map(b => ({ ...b, created_at_jalali: formatJalaliDateTime(b.createdAt) }));
-      ctx.json({ ok: true, keyStatus: backup.getKeyStatus(), backups });
+      ctx.json({ ok: true, keyStatus: backup.getKeyStatus(), offsiteStatus: backup.getOffsiteStatus(), backups });
     });
     app.post(base+'/backups', ctx => {
       mutating(ctx);
@@ -860,6 +880,22 @@ function mount(app, options) {
       const created = backup.createEncryptedBackup(db, { reason: 'manual', actorUserId: u.id, ip });
       db.run('INSERT INTO academy_audit(actor_id,action,record_id,kind,created_at) VALUES (?,?,?,?,?)', u.id, 'create_backup', 0, 'backups', db.now());
       ctx.json({ ok: true, backup: { ...created, created_at_jalali: formatJalaliDateTime(created.createdAt) } }, 201);
+    });
+    app.post(base+'/backups/:name/verify', ctx => {
+      mutating(ctx);
+      const u = auth(ctx);
+      if (!requireAdminReauth(ctx, u)) return;
+      if (!rateLimit('admin-backup-verify:' + u.id, 10, 300000)) fail('تعداد بررسی بکاپ زیاد است؛ کمی صبر کنید', 429);
+      let result;
+      try {
+        result = backup.verifyEncryptedBackup(db, ctx.params.name);
+      } catch (err) {
+        logSecurityEvent('backup_verify_failed', { scope: 'admin', userId: u.id, ip: getClientIp(ctx.req), route: base + '/backups/:name/verify', status: 500 });
+        fail('رمزگشایی یا بررسی سلامت فایل بکاپ ناموفق بود', 500);
+      }
+      if (!result) fail('فایل بکاپ پیدا نشد', 404);
+      logSecurityEvent('backup_verified', { scope: 'admin', userId: u.id, ip: getClientIp(ctx.req), route: base + '/backups/:name/verify', status: result.ok ? 200 : 500 });
+      ctx.json(result);
     });
     app.get(base+'/backups/:name', ctx => {
       const u = auth(ctx);
@@ -974,7 +1010,9 @@ function mount(app, options) {
     });
     app.post(base+'/users',ctx=>{
       mutating(ctx);const actor=auth(ctx),b=ctx.body;
-      if(!['member','coach'].includes(b.role)||!/^[-a-zA-Z0-9._]{3,30}$/.test(b.username||'')||typeof b.password!=='string'||b.password.length<8||b.password.length>512||typeof b.full_name!=='string'||b.full_name.trim().length<3) fail('نام، نقش، نام کاربری و رمز معتبر (۸ تا ۵۱۲ کاراکتر) لازم است');
+      if(!['member','coach'].includes(b.role)||!/^[-a-zA-Z0-9._]{3,30}$/.test(b.username||'')||typeof b.full_name!=='string'||b.full_name.trim().length<3) fail('نام، نقش و نام کاربری معتبر لازم است');
+      const pwErr = validateNewPassword(b.password, { username: b.username });
+      if (pwErr) fail(pwErr);
       if(db.findByUsername(b.username))fail('نام کاربری تکراری است',409);
       if(b.discipline&&!SPORTS.includes(b.discipline)) fail('رشته نامعتبر');
       if(b.phone&&!/^[+0-9 -]{7,20}$/.test(b.phone)) fail('تلفن معتبر نیست');
@@ -990,7 +1028,10 @@ function mount(app, options) {
       if(b.discipline&&!SPORTS.includes(b.discipline))fail('رشته نامعتبر');
       if(b.phone&&!/^[+0-9 -]{7,20}$/.test(b.phone))fail('تلفن معتبر نیست');
       if(typeof b.active!=='boolean')fail('وضعیت حساب معتبر نیست');
-      if(b.password!==undefined&&b.password!==null&&b.password!==''&&(typeof b.password!=='string'||b.password.length<8||b.password.length>512))fail('رمز جدید باید بین ۸ تا ۵۱۲ کاراکتر باشد');
+      if(b.password!==undefined&&b.password!==null&&b.password!==''){
+        const pwErr = validateNewPassword(b.password, { username: user.username });
+        if (pwErr) fail(pwErr);
+      }
       for(const key of ['age','weight_kg','height_cm'])if(b[key]!==''&&b[key]!==undefined&&b[key]!==null&&(!Number.isFinite(Number(b[key]))||Number(b[key])<0||Number(b[key])>400))fail('مقدار بدنی معتبر نیست');
       const patch={};for(const key of ['full_name','phone','discipline','gender','birth_date','blood_group','age','weight_kg','height_cm','belt','notes','active'])if(b[key]!==undefined)patch[key]=b[key];
       transaction(()=>{db.updateUser(user.id,patch);if(b.password)db.setPassword(user.id,b.password);db.logActivity(actor.id,actor.full_name,'ویرایش حساب توسط مدیر',user.username);});

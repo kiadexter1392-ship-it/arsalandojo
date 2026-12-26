@@ -546,7 +546,10 @@
         password: password,
         tale: taleInput ? taleInput.value : ''
       }
-    }).then(function () {
+    }).then(function (data) {
+      if (data && data.password_upgrade_recommended) {
+        try { sessionStorage.setItem('pw_upgrade_hint', '1'); } catch (_) {}
+      }
       showToast('وارد حساب شدید', 'ok');
       flushAndroidCookies();
       setTimeout(function () { location.href = getPostLoginTarget('/panel'); }, 300);

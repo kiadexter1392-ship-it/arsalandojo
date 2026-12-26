@@ -15,9 +15,12 @@ const authSession = require('../shared/auth-session');
 const { seedIfEmpty } = require('../shared/seed');
 const academy = require('../shared/academy');
 const { JALALI_MONTHS, todayJalali, formatJalali, formatJalaliShort, parseAnyToIso, faNum, enNum } = require('../shared/jalali');
-const { isAccountLocked, recordFailedLogin, clearFailedLogins, logSecurityEvent, setSecurityEventSink, isBotTrapTriggered } = require('../shared/security');
+const { isAccountLocked, recordFailedLogin, clearFailedLogins, logSecurityEvent, setSecurityEventSink, setSecurityAlertSink, setLockoutStore, validateNewPassword, isBotTrapTriggered } = require('../shared/security');
+const alerts = require('../shared/alerts');
 const backup = require('../shared/backup');
 setSecurityEventSink(db.recordSecurityEvent);
+setSecurityAlertSink(alerts.maybeSendSecurityAlert);
+setLockoutStore({ get: db.getLockout, set: db.setLockout, del: db.clearLockout });
 
 function todayISODate() {
   return new Date().toISOString().slice(0, 10);
@@ -283,7 +286,11 @@ app.post('/api/login', (ctx) => {
   authSession.signIn(ctx, user.id, SITE, app.cookieName);
   db.logActivity(user.id, user.full_name, 'وارد پنل مربی شد', null);
   logSecurityEvent('login_success', { scope: 'coach', userId: user.id, ip, route: '/api/login', status: 200 });
-  ctx.json({ ok: true, user: db.publicUser(user) });
+  ctx.json({
+    ok: true,
+    user: db.publicUser(user),
+    ...(typeof password === 'string' && password.length < 8 ? { password_upgrade_recommended: true } : {})
+  });
 });
 
 app.post('/login', (ctx) => {
@@ -587,7 +594,8 @@ app.post('/api/password', (ctx) => {
   }
   const { current, next } = ctx.body || {};
   if (!db.verifyPassword(current, u.password_hash, u.password_salt)) return bad(ctx, 'رمز فعلی درست نیست');
-  if (typeof next !== 'string' || next.length < 8 || next.length > 512) return bad(ctx, 'رمز جدید باید بین ۸ تا ۵۱۲ کاراکتر باشد');
+  const pwErr = validateNewPassword(next, { username: u.username });
+  if (pwErr) return bad(ctx, pwErr);
   db.setPassword(u.id, next);
   authSession.signIn(ctx, u.id, SITE, app.cookieName);
   ctx.json({ ok: true });
@@ -739,9 +747,8 @@ app.post('/api/members', (ctx) => {
   }
   if (db.findByUsername(username)) return bad(ctx, 'این نام کاربری قبلاً گرفته شده است');
   const password = b.password;
-  if (typeof password !== 'string' || password.length < 8 || password.length > 512) {
-    return bad(ctx, 'رمز عبور باید بین ۸ تا ۵۱۲ کاراکتر باشد');
-  }
+  const pwErr = validateNewPassword(password, { username });
+  if (pwErr) return bad(ctx, pwErr);
   const fields = pickMemberFields(b);
   const reqDisc = String(fields.discipline || fields.style || '').trim();
   if (disc) {
@@ -879,9 +886,8 @@ app.post('/api/members/:id/password', (ctx) => {
   if (!m || m.role !== 'member') return bad(ctx, 'شاگرد پیدا نشد', 404);
   if (!memberMatchesCoach(u, m)) return bad(ctx, 'دسترسی مربی فقط به شاگردان رشتهٔ خود مجاز است', 403);
   const next = (ctx.body || {}).password;
-  if (typeof next !== 'string' || next.length < 8 || next.length > 512) {
-    return bad(ctx, 'رمز عبور باید بین ۸ تا ۵۱۲ کاراکتر باشد');
-  }
+  const pwErr = validateNewPassword(next, { username: m.username });
+  if (pwErr) return bad(ctx, pwErr);
   db.setPassword(m.id, next);
   db.logActivity(u.id, u.full_name, 'رمز عبور شاگرد را بازنشانی کرد', m.full_name);
   logSecurityEvent('member_password_reset', { scope: 'coach', userId: u.id, ip: getClientIp(ctx.req), route: '/api/members/:id/password', status: 200 });

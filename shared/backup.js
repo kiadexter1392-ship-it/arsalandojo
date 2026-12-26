@@ -3,14 +3,17 @@
  * پشتیبان‌گیری خودکار و رمزنگاری‌شده از دیتابیس SQLite (AES-256-GCM):
  * - استفاده از VACUUM INTO برای گرفتن اسنپ‌شات یکدست حتی در حالت WAL
  * - رمزنگاری فوری با crypto-box و حذف کامل فایل موقت متنی
+ * - تست سلامت واقعی بازیابی (PRAGMA integrity_check در حالت readOnly)
+ * - ارسال اختیاری بکاپ رمزنگاری‌شده به فضای خارج از سرور (BACKUP_OFFSITE_URL)
  * - نگهداری چرخشی ۱۴ بکاپ آخر و جلوگیری از پیمایش مسیر (Path Traversal)
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
 const cryptoBox = require('./crypto-box');
-const { logSecurityEvent } = require('./security');
+const { logSecurityEvent, isSafeExternalHttpsUrl } = require('./security');
 
 const BACKUP_FILE_RE = /^backup-\d{4}-\d{2}-\d{2}-\d{6}-[a-f0-9]{6}\.db\.enc$/;
 const MAX_BACKUPS = 14;
@@ -30,6 +33,57 @@ function getKeyStatus() {
     source: 'db_fallback',
     label: 'هشدار: کلید فعلی کنار دیتابیس نگهداری می‌شود. ARSLAN_ENCRYPTION_KEY را در تنظیمات Render تعریف کنید.'
   };
+}
+
+function getOffsiteStatus() {
+  const rawUrl = String(process.env.BACKUP_OFFSITE_URL || '').trim();
+  if (!rawUrl) {
+    return {
+      configured: false,
+      label: 'بکاپ خارج از سرور فعال نیست (برای کپی امن روی فضای ابری جداگانه، BACKUP_OFFSITE_URL را تنظیم کنید).'
+    };
+  }
+  if (!isSafeExternalHttpsUrl(rawUrl)) {
+    return {
+      configured: false,
+      label: 'هشدار: BACKUP_OFFSITE_URL باید با https:// معتبر شروع شود.'
+    };
+  }
+  return {
+    configured: true,
+    label: 'ارسال خودکار نسخه رمزنگاری‌شده به فضای خارج از سرور فعال است.'
+  };
+}
+
+async function uploadBackupOffsite(filePath, fileName) {
+  const rawUrl = String(process.env.BACKUP_OFFSITE_URL || '').trim();
+  if (!rawUrl || !isSafeExternalHttpsUrl(rawUrl)) {
+    return { uploaded: false, reason: 'not_configured' };
+  }
+  const targetUrl = rawUrl.endsWith('/') ? rawUrl + encodeURIComponent(fileName) : rawUrl;
+  const token = String(process.env.BACKUP_OFFSITE_TOKEN || '').trim();
+  const body = fs.readFileSync(filePath);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(targetUrl, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-Filename': fileName,
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      },
+      body,
+      signal: controller.signal
+    });
+    if (!res.ok) return { uploaded: false, reason: 'http_' + res.status };
+    logSecurityEvent('backup_offsite_uploaded', { scope: 'system', status: res.status });
+    return { uploaded: true };
+  } catch (err) {
+    return { uploaded: false, reason: err && err.name === 'AbortError' ? 'timeout' : 'network_error' };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function resolveBackupEncryptionKey(db) {
@@ -104,12 +158,24 @@ function createEncryptedBackup(db, { reason = 'manual', actorUserId = null, ip =
       reason,
       status: 200
     });
+    if (getOffsiteStatus().configured) {
+      uploadBackupOffsite(encPath, encName).catch(() => { /* non-blocking */ });
+    }
     return {
       name: encName,
       sizeBytes: st.size,
       createdAt: st.mtime.toISOString(),
       reason
     };
+  } catch (err) {
+    logSecurityEvent('backup_failed', {
+      scope: reason === 'auto' ? 'system' : 'admin',
+      userId: actorUserId,
+      ip,
+      reason: String(err && err.message || 'error').slice(0, 120),
+      status: 500
+    });
+    throw err;
   } finally {
     try { if (fs.existsSync(tmpPlain)) fs.unlinkSync(tmpPlain); } catch { /* ignore */ }
     try { if (fs.existsSync(encPath + '.tmp')) fs.unlinkSync(encPath + '.tmp'); } catch { /* ignore */ }
@@ -154,6 +220,34 @@ function decryptBackupBuffer(db, fileName) {
   return cryptoBox.decryptBuffer(enc, resolveBackupEncryptionKey(db));
 }
 
+function verifyEncryptedBackup(db, fileName) {
+  const resolved = resolveBackupPath(db, fileName);
+  if (!resolved) return null;
+  const dir = backupDirFor(db);
+  const tmpCheck = path.join(dir, `.verify-${crypto.randomBytes(6).toString('hex')}-${process.pid}.db`);
+  let checkDb = null;
+  try {
+    const enc = fs.readFileSync(resolved.path);
+    const plain = cryptoBox.decryptBuffer(enc, resolveBackupEncryptionKey(db));
+    fs.writeFileSync(tmpCheck, plain, { mode: 0o600 });
+    checkDb = new DatabaseSync(tmpCheck, { readOnly: true });
+    const integ = checkDb.prepare('PRAGMA integrity_check;').get();
+    const integrity = integ && Object.values(integ)[0] ? String(Object.values(integ)[0]) : 'unknown';
+    const userCountRow = checkDb.prepare('SELECT COUNT(*) AS c FROM users').get();
+    return {
+      ok: integrity === 'ok',
+      name: resolved.name,
+      integrity,
+      usersCount: userCountRow ? Number(userCountRow.c) : 0,
+      sizeBytes: plain.length,
+      checkedAt: new Date().toISOString()
+    };
+  } finally {
+    try { if (checkDb) checkDb.close(); } catch { /* ignore */ }
+    try { if (fs.existsSync(tmpCheck)) fs.unlinkSync(tmpCheck); } catch { /* ignore */ }
+  }
+}
+
 function startDailyBackupScheduler(db) {
   if (process.env.DOJO_DISABLE_AUTO_BACKUP === '1' || process.env.DOJO_TEST_FIXTURES === '1') {
     return null;
@@ -183,9 +277,12 @@ module.exports = {
   BACKUP_FILE_RE,
   MAX_BACKUPS,
   getKeyStatus,
+  getOffsiteStatus,
+  uploadBackupOffsite,
   createEncryptedBackup,
   listEncryptedBackups,
   resolveBackupPath,
   decryptBackupBuffer,
+  verifyEncryptedBackup,
   startDailyBackupScheduler
 };

@@ -319,6 +319,13 @@ CREATE TABLE IF NOT EXISTS rate_limits (
   reset_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS account_lockouts (
+  key          TEXT PRIMARY KEY,
+  count        INTEGER NOT NULL,
+  reset_at     INTEGER NOT NULL,
+  locked_until INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE INDEX IF NOT EXISTS idx_progress_user ON progress(user_id, year, month);
 CREATE INDEX IF NOT EXISTS idx_assign_user ON plan_assignments(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, read);
@@ -331,6 +338,7 @@ CREATE INDEX IF NOT EXISTS idx_rate_limits_reset ON rate_limits(reset_at);
 CREATE INDEX IF NOT EXISTS idx_totp_challenges_expires ON totp_challenges(expires_at);
 CREATE INDEX IF NOT EXISTS idx_security_events_created ON security_events(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_security_events_event ON security_events(event, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_account_lockouts_reset ON account_lockouts(reset_at);
 `);
 
 /* -------- مهاجرت: افزودن ستون discipline در صورت نبود -------- */
@@ -1996,6 +2004,33 @@ function securityEventStats() {
   return { total24h, failedLogins24h, locked24h, blocked24h };
 }
 
+let _lastLockoutPrune = 0;
+function getLockout(key) {
+  const safeKey = String(key || '').slice(0, 120);
+  const row = get('SELECT count, reset_at, locked_until FROM account_lockouts WHERE key = ?', safeKey);
+  if (!row) return null;
+  return { count: Number(row.count) || 0, resetAt: Number(row.reset_at) || 0, lockedUntil: Number(row.locked_until) || 0 };
+}
+
+function setLockout(key, count, resetAt, lockedUntil) {
+  const safeKey = String(key || '').slice(0, 120);
+  const nowMs = Date.now();
+  if (nowMs - _lastLockoutPrune > 300000) {
+    _lastLockoutPrune = nowMs;
+    try { run('DELETE FROM account_lockouts WHERE reset_at < ? AND locked_until < ?', nowMs, nowMs); } catch { /* ignore */ }
+  }
+  run(
+    `INSERT INTO account_lockouts (key, count, reset_at, locked_until) VALUES (?, ?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET count = excluded.count, reset_at = excluded.reset_at, locked_until = excluded.locked_until`,
+    safeKey, Number(count) || 0, Number(resetAt) || 0, Number(lockedUntil) || 0
+  );
+}
+
+function clearLockout(key) {
+  const safeKey = String(key || '').slice(0, 120);
+  run('DELETE FROM account_lockouts WHERE key = ?', safeKey);
+}
+
 function closeDb() {
   try {
     db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
@@ -2009,6 +2044,7 @@ module.exports = {
   db, DB_PATH, DATA_DIR, storage, sleepSync, execWithRetry, closeDb,
   all, get, run, now,
   consumeRateLimit,
+  getLockout, setLockout, clearLockout,
   recordSecurityEvent, listSecurityEvents, securityEventStats,
   hashPassword, verifyPassword, dummyVerifyPassword,
   findByUsername, findByEmail, normalizeEmail, findById, isKarateDiscipline, publicUser, createUser, updateUser, deleteUser, deleteMemberCascade, listMembers,

@@ -7,6 +7,9 @@ function stripUntrustedProxyHeaders(headers) {
   delete clean['x-dojo-mount'];
   delete clean['x-dojo-origin-host'];
   delete clean['x-dojo-internal'];
+  if (process.env.TRUST_CLOUDFLARE !== '1') {
+    delete clean['cf-connecting-ip'];
+  }
   return clean;
 }
 

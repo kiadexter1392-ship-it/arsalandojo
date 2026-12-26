@@ -1,7 +1,8 @@
 'use strict';
 /*
  * ابزارهای امنیت مرکزی:
- * - قفل موقت حساب پس از تلاش‌های ناموفق متوالی (مستقل از IP، با حافظهٔ محدود)
+ * - قفل موقت حساب پس از تلاش‌های ناموفق متوالی (ذخیره‌سازی پایدار در SQLite با fallback حافظه)
+ * - بررسی قدرت رمز عبور جدید و جلوگیری از رمزهای بسیار رایج/ساده
  * - لاگ ساختاریافتهٔ رویدادهای امنیتی (بدون ثبت رمز، توکن، کوکی یا دادهٔ حساس)
  * - اعتبارسنجی امن مسیر ریدایرکت و نشانی‌های HTTPS
  */
@@ -10,6 +11,55 @@ const crypto = require('node:crypto');
 
 const MAX_LOCKOUT_ENTRIES = 10000;
 const _failedLogins = new Map();
+let _lockoutStore = null;
+
+function setLockoutStore(store) {
+  if (store && typeof store.get === 'function' && typeof store.set === 'function' && typeof store.del === 'function') {
+    _lockoutStore = store;
+  } else {
+    _lockoutStore = null;
+  }
+}
+
+const COMMON_WEAK_PASSWORDS = new Set([
+  '12345678', '123456789', '1234567890', '87654321', '987654321',
+  '00000000', '11111111', '22222222', '33333333', '44444444',
+  '55555555', '66666666', '77777777', '88888888', '99999999',
+  'password', 'password1', 'password12', 'password123', 'pass1234',
+  'qwerty12', 'qwerty123', 'qwertyui', 'asdfghjk', 'zxcvbnm1',
+  'admin123', 'admin1234', 'root1234', 'letmein1', 'welcome1',
+  'abc12345', 'abcdef12', 'abcdefgh', 'iloveyou', '1q2w3e4r',
+  'arsalan1', 'arsalan12', 'arsalan123', 'karate12', 'karate123',
+  'dojo1234', 'dojo12345', 'iran1234', 'iran12345', 'tehran123'
+]);
+
+function isSequentialRun(str) {
+  const s = str.toLowerCase();
+  const asc = '0123456789abcdefghijklmnopqrstuvwxyz';
+  const desc = 'zyxwvutsrqponmlkjihgfedcba9876543210';
+  return asc.includes(s) || desc.includes(s);
+}
+
+function validateNewPassword(password, { username = '' } = {}) {
+  if (typeof password !== 'string' || password.length < 8 || password.length > 512) {
+    return 'رمز عبور باید بین ۸ تا ۵۱۲ کاراکتر باشد';
+  }
+  const lower = password.trim().toLowerCase();
+  if (COMMON_WEAK_PASSWORDS.has(lower)) {
+    return 'این رمز عبور بسیار ساده و رایج است؛ رمز قوی‌تری انتخاب کنید';
+  }
+  if (/^(.)\1+$/.test(password)) {
+    return 'رمز عبور نباید فقط از تکرار یک کاراکتر ساخته شده باشد';
+  }
+  if (password.length <= 12 && isSequentialRun(password)) {
+    return 'رمز عبور نباید یک ترتیب ساده از اعداد یا حروف باشد';
+  }
+  const uname = String(username || '').trim().toLowerCase();
+  if (uname.length >= 4 && (lower === uname || lower.includes(uname))) {
+    return 'رمز عبور نباید شامل نام کاربری باشد';
+  }
+  return null;
+}
 
 function maskIdentifier(raw) {
   const s = String(raw || '').trim().toLowerCase().slice(0, 64);
@@ -19,9 +69,14 @@ function maskIdentifier(raw) {
 }
 
 let _securityEventSink = null;
+let _alertSink = null;
 
 function setSecurityEventSink(fn) {
   _securityEventSink = typeof fn === 'function' ? fn : null;
+}
+
+function setSecurityAlertSink(fn) {
+  _alertSink = typeof fn === 'function' ? fn : null;
 }
 
 function logSecurityEvent(event, details = {}) {
@@ -39,6 +94,9 @@ function logSecurityEvent(event, details = {}) {
   if (details.username !== undefined) safe.account = maskIdentifier(details.username);
   if (_securityEventSink) {
     try { _securityEventSink(safe); } catch { /* never block request flow */ }
+  }
+  if (_alertSink) {
+    try { _alertSink(safe); } catch { /* never block request flow */ }
   }
   if (process.env.DOJO_QUIET_SECURITY_LOG !== '1') {
     console.warn('[SECURITY]', JSON.stringify(safe));
@@ -67,17 +125,39 @@ function pruneLockouts(now = Date.now()) {
 
 setInterval(() => pruneLockouts(Date.now()), 120000).unref();
 
+function readLockEntry(key) {
+  if (_lockoutStore) {
+    try { return _lockoutStore.get(key) || null; } catch { /* fall back to memory */ }
+  }
+  return _failedLogins.get(key) || null;
+}
+
+function writeLockEntry(key, entry) {
+  if (_lockoutStore) {
+    try { _lockoutStore.set(key, entry.count, entry.resetAt, entry.lockedUntil); return; } catch { /* fall back */ }
+  }
+  if (_failedLogins.size >= MAX_LOCKOUT_ENTRIES) pruneLockouts(Date.now());
+  _failedLogins.set(key, entry);
+}
+
+function deleteLockEntry(key) {
+  if (_lockoutStore) {
+    try { _lockoutStore.del(key); } catch { /* ignore */ }
+  }
+  _failedLogins.delete(key);
+}
+
 function isAccountLocked(scope, username) {
   if (!username) return { locked: false, retryAfterSec: 0 };
   const key = lockoutKey(scope, username);
-  const entry = _failedLogins.get(key);
+  const entry = readLockEntry(key);
   if (!entry) return { locked: false, retryAfterSec: 0 };
   const now = Date.now();
-  if (entry.lockedUntil > now) {
-    return { locked: true, retryAfterSec: Math.ceil((entry.lockedUntil - now) / 1000) };
+  if (Number(entry.lockedUntil) > now) {
+    return { locked: true, retryAfterSec: Math.ceil((Number(entry.lockedUntil) - now) / 1000) };
   }
-  if (now > entry.resetAt) {
-    _failedLogins.delete(key);
+  if (now > Number(entry.resetAt)) {
+    deleteLockEntry(key);
   }
   return { locked: false, retryAfterSec: 0 };
 }
@@ -85,11 +165,12 @@ function isAccountLocked(scope, username) {
 function recordFailedLogin(scope, username, { maxAttempts = 8, windowMs = 15 * 60 * 1000, lockMs = 15 * 60 * 1000, ip = 'unknown' } = {}) {
   if (!username) return { locked: false, count: 0 };
   const now = Date.now();
-  if (_failedLogins.size >= MAX_LOCKOUT_ENTRIES) pruneLockouts(now);
   const key = lockoutKey(scope, username);
-  let entry = _failedLogins.get(key);
-  if (!entry || (now > entry.resetAt && now > entry.lockedUntil)) {
+  let entry = readLockEntry(key);
+  if (!entry || (now > Number(entry.resetAt) && now > Number(entry.lockedUntil))) {
     entry = { count: 0, resetAt: now + windowMs, lockedUntil: 0 };
+  } else {
+    entry = { count: Number(entry.count) || 0, resetAt: Number(entry.resetAt) || now + windowMs, lockedUntil: Number(entry.lockedUntil) || 0 };
   }
   entry.count += 1;
   let locked = false;
@@ -100,13 +181,13 @@ function recordFailedLogin(scope, username, { maxAttempts = 8, windowMs = 15 * 6
   } else if (entry.count >= 4) {
     logSecurityEvent('login_failed_repeated', { scope, username, ip, count: entry.count });
   }
-  _failedLogins.set(key, entry);
+  writeLockEntry(key, entry);
   return { locked, count: entry.count };
 }
 
 function clearFailedLogins(scope, username) {
   if (!username) return;
-  _failedLogins.delete(lockoutKey(scope, username));
+  deleteLockEntry(lockoutKey(scope, username));
 }
 
 function isSafeRedirectPath(target) {
@@ -143,6 +224,9 @@ function isBotTrapTriggered(body) {
 module.exports = {
   logSecurityEvent,
   setSecurityEventSink,
+  setSecurityAlertSink,
+  setLockoutStore,
+  validateNewPassword,
   maskIdentifier,
   isAccountLocked,
   recordFailedLogin,

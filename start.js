@@ -124,6 +124,19 @@ if (PORT) {
       return res.end('Bad Request');
     }
 
+    if (parsed.pathname === '/.well-known/security.txt') {
+      const expires = new Date(Date.now() + 180 * 864e5).toISOString();
+      const contact = process.env.SECURITY_CONTACT || 'https://ble.ir/ArsalanDojosportsacademy';
+      const txt = [
+        `Contact: ${contact}`,
+        `Expires: ${expires}`,
+        'Preferred-Languages: fa, en',
+        ''
+      ].join('\n');
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600', ...GATEWAY_SECURITY_HEADERS });
+      return res.end(txt);
+    }
+
     if (parsed.pathname === '/healthz') {
       const stats = storage.storageStats();
       const body = JSON.stringify({

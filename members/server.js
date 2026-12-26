@@ -15,8 +15,11 @@ const storage = require('../shared/storage');
 const authSession = require('../shared/auth-session');
 const { seedIfEmpty } = require('../shared/seed');
 const { JALALI_MONTHS, todayJalali, formatJalali, faNum, enNum, pad2 } = require('../shared/jalali');
-const { isAccountLocked, recordFailedLogin, clearFailedLogins, logSecurityEvent, setSecurityEventSink, isBotTrapTriggered, isSafeExternalHttpsUrl } = require('../shared/security');
+const { isAccountLocked, recordFailedLogin, clearFailedLogins, logSecurityEvent, setSecurityEventSink, setSecurityAlertSink, setLockoutStore, validateNewPassword, isBotTrapTriggered, isSafeExternalHttpsUrl } = require('../shared/security');
+const alerts = require('../shared/alerts');
 setSecurityEventSink(db.recordSecurityEvent);
+setSecurityAlertSink(alerts.maybeSendSecurityAlert);
+setLockoutStore({ get: db.getLockout, set: db.setLockout, del: db.clearLockout });
 const cache = require('../shared/cache');
 
 const { member: PORT, coach: COACH_PORT } = readPorts();
@@ -360,7 +363,8 @@ function doRegister(ctx, b) {
     }
     if (email && db.findByEmail(email)) return 'این جیمیل قبلاً ثبت شده است';
   }
-  if (typeof password !== 'string' || password.length < 8 || password.length > 512) return 'رمز عبور باید بین ۸ تا ۵۱۲ کاراکتر باشد';
+  const pwErr = validateNewPassword(password, { username });
+  if (pwErr) return pwErr;
   if (b.phone && !/^[0-9+\-\s]{7,15}$/.test(String(b.phone))) return 'شماره موبایل معتبر نیست';
   if (password !== b.password2) return 'تکرار رمز عبور مطابقت ندارد';
 
@@ -517,7 +521,11 @@ app.post('/api/login', (ctx) => {
   u.last_seen_at = db.touchUserPresence(u.id, true);
   db.logActivity(u.id, u.full_name, 'وارد پنل کاربری شد', null);
   logSecurityEvent('login_success', { scope: 'member', userId: u.id, ip, route: '/api/login', status: 200 });
-  ctx.json({ ok: true, user: db.publicUser(u) });
+  ctx.json({
+    ok: true,
+    user: db.publicUser(u),
+    ...(typeof password === 'string' && password.length < 8 ? { password_upgrade_recommended: true } : {})
+  });
 });
 
 app.post('/api/auth/google', async (ctx) => {
@@ -742,7 +750,8 @@ app.post('/api/password', (ctx) => {
   }
   const { current, next } = ctx.body || {};
   if (!db.verifyPassword(current, u.password_hash, u.password_salt)) return bad(ctx, 'رمز فعلی درست نیست');
-  if (typeof next !== 'string' || next.length < 8 || next.length > 512) return bad(ctx, 'رمز جدید باید بین ۸ تا ۵۱۲ کاراکتر باشد');
+  const pwErr = validateNewPassword(next, { username: u.username });
+  if (pwErr) return bad(ctx, pwErr);
   db.setPassword(u.id, next);
   authSession.signIn(ctx, u.id, SITE, app.cookieName);
   ctx.json({ ok: true });

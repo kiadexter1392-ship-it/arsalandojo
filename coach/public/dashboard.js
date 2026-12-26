@@ -1640,6 +1640,11 @@
         <div class="stack">
           <div class="card">
             <div class="card-head"><div class="card-title"><span class="dot" style="background:var(--gold)"></span> تغییر رمز عبور</div></div>
+            ${(() => { try { return sessionStorage.getItem('pw_upgrade_hint') === '1'; } catch { return false; } })() ? `
+              <div id="pwUpgradeBanner" style="margin-bottom:12px;padding:10px 12px;border-radius:10px;border:1px solid rgba(212,168,83,.45);background:rgba(212,168,83,.12);font-size:12.5px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                <span>رمز فعلی شما کوتاه‌تر از ۸ کاراکتر است. برای امنیت بهتر حساب، پیشنهاد می‌شود رمز قوی‌تری انتخاب کنید.</span>
+                <button type="button" class="btn ghost small" id="dismissPwUpgradeBtn">متوجه شدم</button>
+              </div>` : ''}
             <form id="passForm" class="col" style="gap:12px">
               <div class="field"><label>رمز فعلی</label><input type="password" name="current" class="en" required></div>
               <div class="field"><label>رمز جدید (حداقل ۸ حرف)</label><input type="password" name="next" class="en" required minlength="8"></div>
@@ -1680,10 +1685,22 @@
       } catch (err) { toast(err.message, 'warn'); }
     });
 
+    const dismissPwBtn = box.querySelector('#dismissPwUpgradeBtn');
+    if (dismissPwBtn) {
+      dismissPwBtn.addEventListener('click', () => {
+        try { sessionStorage.removeItem('pw_upgrade_hint'); } catch {}
+        const banner = box.querySelector('#pwUpgradeBanner');
+        if (banner) banner.remove();
+      });
+    }
+
     box.querySelector('#passForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
         await api('/api/password', { method: 'POST', body: { current: e.target.current.value, next: e.target.next.value } });
+        try { sessionStorage.removeItem('pw_upgrade_hint'); } catch {}
+        const banner = box.querySelector('#pwUpgradeBanner');
+        if (banner) banner.remove();
         toast('رمز عبور تغییر کرد', 'ok');
         e.target.reset();
       } catch (err) { toast(err.message, 'warn', 5000); }

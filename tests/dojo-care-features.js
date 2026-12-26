@@ -84,8 +84,8 @@ const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
     const reg = await api('/api/register', {
       username: 'secondstudent',
       full_name: 'شاگرد دوم',
-      password: 'password123',
-      password2: 'password123',
+      password: 'DojoTest#2026',
+      password2: 'DojoTest#2026',
       discipline: 'بوکس'
     });
     assert.equal(reg.status, 200);

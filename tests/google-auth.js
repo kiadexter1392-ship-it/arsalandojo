@@ -110,8 +110,8 @@ async function port() {
       username: 'newathlete',
       email: 'NewAthlete@Gmail.com',
       discipline: 'کاراته',
-      password: 'password123',
-      password2: 'password123'
+      password: 'DojoTest#2026',
+      password2: 'DojoTest#2026'
     });
     assert.equal(reg.status, 200, JSON.stringify(reg.body));
     assert.equal(reg.body.user.email, 'newathlete@gmail.com');
@@ -160,8 +160,8 @@ async function port() {
       username: 'inactiveuser',
       email: 'inactive@gmail.com',
       discipline: 'کاراته',
-      password: 'password123',
-      password2: 'password123'
+      password: 'DojoTest#2026',
+      password2: 'DojoTest#2026'
     });
     assert.equal(regInactive.status, 200);
     const inactiveId = regInactive.body.user.id;

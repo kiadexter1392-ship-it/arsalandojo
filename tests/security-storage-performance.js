@@ -146,8 +146,8 @@ function rawHttpGet(urlStr, headers = {}) {
     const reg = await api('/api/register', {
       username: 'sec_student2',
       full_name: 'شاگرد تست امنیت',
-      password: 'password123',
-      password2: 'password123',
+      password: 'DojoTest#2026',
+      password2: 'DojoTest#2026',
       discipline: 'کاراته'
     });
     assert.equal(reg.status, 200);
@@ -321,7 +321,7 @@ function rawHttpGet(urlStr, headers = {}) {
     const injMember = await api('/coach/api/members', {
       full_name: '=CMD|calc!A0',
       username: 'csv_inj_user',
-      password: 'password123',
+      password: 'DojoTest#2026',
       discipline: 'کاراته'
     }, coachCookie);
     assert.equal(injMember.status, 200);

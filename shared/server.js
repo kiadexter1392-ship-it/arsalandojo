@@ -381,6 +381,13 @@ function getClientIp(req) {
   const isLoopbackProxy = remote === '127.0.0.1' || remote === '::1';
   const trustProxy = isLoopbackProxy || process.env.TRUST_PROXY === '1' || process.env.NODE_ENV === 'production';
   if (trustProxy) {
+    if (process.env.TRUST_CLOUDFLARE === '1') {
+      const cfIp = req.headers && req.headers['cf-connecting-ip'];
+      if (typeof cfIp === 'string' && cfIp.trim()) {
+        const cleaned = cfIp.replace(/^::ffff:/, '').trim();
+        if (/^[0-9a-fA-F:.]{3,45}$/.test(cleaned)) return cleaned;
+      }
+    }
     const xff = req.headers && req.headers['x-forwarded-for'];
     if (typeof xff === 'string' && xff.trim()) {
       // Use the rightmost hop appended by the trusted reverse proxy so clients

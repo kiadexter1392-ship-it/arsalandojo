@@ -166,8 +166,8 @@ async function freePort() {
     const boxerReg = await req('/api/register', 'POST', {
       full_name: 'شاگرد بوکس',
       username: 'boxer_req26',
-      password: 'password123',
-      password2: 'password123',
+      password: 'DojoTest#2026',
+      password2: 'DojoTest#2026',
       discipline: 'بوکس'
     });
     assert.equal(boxerReg.status, 200);
@@ -293,7 +293,7 @@ async function freePort() {
     assert.ok(showcaseList.body.items.some((it) => it.title === 'قهرمانی کشور'));
 
     // #3: Member deletion across Coach & Admin panels (protected by re-auth)
-    const tempK = await req('/coach/api/members', 'POST', { full_name: 'حذف تستی', username: 'del_req26', password: 'password123', discipline: 'کاراته' }, coachCookie);
+    const tempK = await req('/coach/api/members', 'POST', { full_name: 'حذف تستی', username: 'del_req26', password: 'DojoTest#2026', discipline: 'کاراته' }, coachCookie);
     assert.equal(tempK.status, 200);
     assert.equal((await req('/coach/api/members/' + tempK.body.member.id, 'DELETE', undefined, coachCookie)).status, 403);
     assert.equal((await req('/coach/api/security/confirm', 'POST', { password: 'arsalan123' }, coachCookie)).status, 200);

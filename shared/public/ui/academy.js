@@ -936,10 +936,11 @@
   }
 
   async function security2faView() {
-    const [st, sessData, backupData] = await Promise.all([
+    const [st, sessData, backupData, alertData] = await Promise.all([
       api('/2fa/status'),
       api('/sessions').catch(() => ({ sessions: [] })),
-      api('/backups').catch(() => ({ keyStatus: null, backups: [] }))
+      api('/backups').catch(() => ({ keyStatus: null, offsiteStatus: null, backups: [] })),
+      api('/security/alerts-status').catch(() => ({ configured: false, label: 'وضعیت هشدار در دسترس نیست' }))
     ]);
     if (current !== 'security_2fa') return;
     const body = $('sectionBody');
@@ -971,23 +972,41 @@
       </div>` : '<p>نشست فعالی ثبت نشده است.</p>'}
     </article>`;
 
+    const alertsHtml = `<article class="academy-record" style="margin-top:14px">
+      <h3>هشدار فوری امنیتی (ربات بله)</h3>
+      <p style="padding:10px;border-radius:8px;background:${alertData.configured ? '#ecfdf5' : '#f8fafc'};color:${alertData.configured ? '#065f46' : '#334155'}">${esc(alertData.label || '')}</p>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <button type="button" class="btn ghost" id="adminTestAlertBtn" ${alertData.configured ? '' : 'disabled'}>ارسال پیام تست</button>
+        <span id="adminTestAlertResult" style="font-size:13px"></span>
+      </div>
+    </article>`;
+
     const ks = backupData.keyStatus || { separate: false, label: 'وضعیت کلید نامشخص است' };
+    const os = backupData.offsiteStatus || { configured: false, label: 'بکاپ خارج از سرور فعال نیست.' };
     const backups = Array.isArray(backupData.backups) ? backupData.backups : [];
     const fmtBytes = b => b > 1048576 ? fa((b / 1048576).toFixed(2)) + ' مگابایت' : fa(Math.max(1, Math.round(b / 1024))) + ' کیلوبایت';
     const backupsHtml = `<article class="academy-record" style="margin-top:14px">
       <h3>پشتیبان‌گیری رمزنگاری‌شده و کلید امنیتی</h3>
       <p style="padding:10px;border-radius:8px;background:${ks.separate ? '#ecfdf5' : '#fffbeb'};color:${ks.separate ? '#065f46' : '#92400e'}">${esc(ks.label)}</p>
+      <p style="padding:10px;border-radius:8px;background:${os.configured ? '#ecfdf5' : '#f8fafc'};color:${os.configured ? '#065f46' : '#334155'};font-size:13px">${esc(os.label)}</p>
       <p style="font-size:13px;opacity:.8">بکاپ‌های روزانه به‌صورت خودکار با AES-256-GCM رمزنگاری می‌شوند و ۱۴ نسخه آخر نگهداری می‌شود.</p>
       <button type="button" class="btn primary" id="adminCreateBackupBtn">ساخت بکاپ رمزنگاری‌شده جدید</button>
       <div style="margin-top:12px">
         ${backups.length ? backups.map(b => `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid var(--line,#e2d9f3);border-radius:8px;margin-bottom:6px;flex-wrap:wrap">
-          <div><div dir="ltr" style="font-family:ui-monospace,monospace;font-size:12px">${esc(b.name)}</div><div style="font-size:12px;opacity:.75">${esc(b.created_at_jalali || b.createdAt)} · ${fmtBytes(b.sizeBytes)}</div></div>
-          <button type="button" class="btn ghost" data-admin-dl-backup="${esc(b.name)}">دانلود فایل رمزنگاری‌شده</button>
+          <div>
+            <div dir="ltr" style="font-family:ui-monospace,monospace;font-size:12px">${esc(b.name)}</div>
+            <div style="font-size:12px;opacity:.75">${esc(b.created_at_jalali || b.createdAt)} · ${fmtBytes(b.sizeBytes)}</div>
+            <div data-verify-status="${esc(b.name)}" style="font-size:12px;margin-top:4px"></div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn ghost" data-admin-verify-backup="${esc(b.name)}">تست سلامت و بازیابی</button>
+            <button type="button" class="btn ghost" data-admin-dl-backup="${esc(b.name)}">دانلود فایل رمزنگاری‌شده</button>
+          </div>
         </div>`).join('') : '<p style="font-size:13px;opacity:.75">هنوز بکاپ رمزنگاری‌شده‌ای ساخته نشده است.</p>'}
       </div>
     </article>`;
 
-    body.innerHTML = twoFaHtml + sessionsHtml + backupsHtml;
+    body.innerHTML = twoFaHtml + sessionsHtml + alertsHtml + backupsHtml;
 
     if (st.enabled) {
       $('admin2faDisableForm').onsubmit = async ev => {
@@ -1040,11 +1059,49 @@
         try { await api('/sessions/revoke-others', 'POST', {}); await security2faView(); } catch (err) { error(err); }
       };
     }
+    if ($('adminTestAlertBtn')) {
+      $('adminTestAlertBtn').onclick = async () => {
+        const resEl = $('adminTestAlertResult');
+        const btn = $('adminTestAlertBtn');
+        btn.disabled = true;
+        if (resEl) { resEl.textContent = 'در حال ارسال...'; resEl.style.color = ''; }
+        try {
+          await api('/security/alerts-test', 'POST', {});
+          if (resEl) { resEl.textContent = 'پیام تست با موفقیت ارسال شد ✓'; resEl.style.color = '#059669'; }
+        } catch (err) {
+          if (resEl) { resEl.textContent = (err && err.message) || 'ارسال انجام نشد'; resEl.style.color = '#dc2626'; }
+        } finally {
+          btn.disabled = !alertData.configured;
+        }
+      };
+    }
     if ($('adminCreateBackupBtn')) {
       $('adminCreateBackupBtn').onclick = async () => {
         try { await api('/backups', 'POST', {}); await security2faView(); } catch (err) { error(err); }
       };
     }
+    body.querySelectorAll('[data-admin-verify-backup]').forEach(btn => btn.onclick = async () => {
+      const name = btn.dataset.adminVerifyBackup;
+      const statusEl = Array.from(body.querySelectorAll('[data-verify-status]')).find(el => el.dataset.verifyStatus === name);
+      btn.disabled = true;
+      if (statusEl) { statusEl.textContent = 'در حال رمزگشایی و بررسی سلامت...'; statusEl.style.color = ''; }
+      try {
+        const res = await api('/backups/' + encodeURIComponent(name) + '/verify', 'POST', {});
+        if (statusEl) {
+          if (res && res.ok) {
+            statusEl.textContent = `سلامت کامل ✓ — ${fa(res.usersCount || 0)} کاربر`;
+            statusEl.style.color = '#059669';
+          } else {
+            statusEl.textContent = `خطا در سلامت فایل: ${res && res.integrity ? res.integrity : 'نامشخص'}`;
+            statusEl.style.color = '#dc2626';
+          }
+        }
+      } catch (err) {
+        if (statusEl) { statusEl.textContent = (err && err.message) || 'بررسی انجام نشد'; statusEl.style.color = '#dc2626'; }
+      } finally {
+        btn.disabled = false;
+      }
+    });
     body.querySelectorAll('[data-admin-dl-backup]').forEach(btn => btn.onclick = async () => {
       try {
         const sec = await api('/security/status');
