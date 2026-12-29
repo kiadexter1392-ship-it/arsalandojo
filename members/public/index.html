@@ -29,7 +29,7 @@
   <link rel="preload" href="/images/card-karate.webp?v=2" as="image" type="image/webp">
   <link rel="stylesheet" href="/ui/fonts/vazirmatn.css">
   <link rel="stylesheet" href="/ui/style.css?v=purple-6">
-  <link rel="stylesheet" href="/landing.css?v=3">
+  <link rel="stylesheet" href="/landing.css?v=4">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -286,10 +286,15 @@
     <form id="loginForm" class="auth-form-grid" autocomplete="on">
       <div class="form-group"><label for="lUser">نام کاربری</label><input id="lUser" class="en" placeholder="نام کاربری" autocomplete="username" required></div>
 
-      <!-- One-Time Code as password -->
-      <div class="form-group otp-field-group">
-        <label>رمز عبور (کد ۶ رقمی)</label>
-        <div id="otpMount"></div>
+      <div class="form-group">
+        <label for="lPass">رمز عبور</label>
+        <div class="pw-input-wrap">
+          <input id="lPass" name="password" type="password" class="en" dir="ltr" placeholder="رمز عبور خود را وارد کنید" autocomplete="current-password" required>
+          <button type="button" class="pw-eye-btn" data-toggle-password="lPass" aria-label="نمایش رمز عبور" aria-pressed="false" title="نمایش / مخفی کردن رمز">
+            <svg class="pw-eye-open" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            <svg class="pw-eye-closed" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
+          </button>
+        </div>
       </div>
 
       <div style="position:absolute!important;left:-9999px!important;top:auto!important;width:1px!important;height:1px!important;overflow:hidden!important;opacity:0!important;pointer-events:none!important;" aria-hidden="true">
@@ -317,9 +322,35 @@
         <div class="form-group"><label>وزن kg</label><input name="weight_kg" type="number" step="0.1" min="15" max="250"></div>
       </div>
       <div class="form-row">
-        <div class="form-group"><label>رمز عبور * <span class="req">(۸+ حرف)</span></label><input name="password" type="password" class="en" minlength="8" required autocomplete="new-password"></div>
-        <div class="form-group"><label>تکرار رمز *</label><input name="password2" type="password" class="en" minlength="8" required autocomplete="new-password"></div>
+        <div class="form-group">
+          <label for="rPass">رمز عبور * <span class="req">(۸+ حرف)</span></label>
+          <div class="pw-input-wrap">
+            <input id="rPass" name="password" type="password" class="en" dir="ltr" minlength="8" maxlength="512" required autocomplete="new-password" aria-describedby="pwRules">
+            <button type="button" class="pw-eye-btn" data-toggle-password="rPass" aria-label="نمایش رمز عبور" aria-pressed="false" title="نمایش / مخفی کردن رمز">
+              <svg class="pw-eye-open" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+              <svg class="pw-eye-closed" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="rPass2">تکرار رمز *</label>
+          <div class="pw-input-wrap">
+            <input id="rPass2" name="password2" type="password" class="en" dir="ltr" minlength="8" maxlength="512" required autocomplete="new-password">
+            <button type="button" class="pw-eye-btn" data-toggle-password="rPass2" aria-label="نمایش تکرار رمز عبور" aria-pressed="false" title="نمایش / مخفی کردن تکرار رمز">
+              <svg class="pw-eye-open" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+              <svg class="pw-eye-closed" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
+            </button>
+          </div>
+        </div>
       </div>
+      <ul id="pwRules" class="pw-rules" aria-live="polite">
+        <li class="pw-rule" data-rule="length"><span class="pw-rule-dot" aria-hidden="true"></span>حداقل ۸ کاراکتر باشد</li>
+        <li class="pw-rule" data-rule="common"><span class="pw-rule-dot" aria-hidden="true"></span>ساده و رایج نباشد (مثل 12345678 یا password)</li>
+        <li class="pw-rule" data-rule="repeat"><span class="pw-rule-dot" aria-hidden="true"></span>فقط از تکرار یک کاراکتر نباشد</li>
+        <li class="pw-rule" data-rule="sequential"><span class="pw-rule-dot" aria-hidden="true"></span>ترتیب ساده اعداد یا حروف نباشد (مثل abcdefgh)</li>
+        <li class="pw-rule" data-rule="username"><span class="pw-rule-dot" aria-hidden="true"></span>شامل نام کاربری نباشد</li>
+        <li class="pw-rule" data-rule="match"><span class="pw-rule-dot" aria-hidden="true"></span>تکرار رمز عبور مطابقت داشته باشد</li>
+      </ul>
       <div class="form-group"><label for="rEmail">جیمیل (برای ورود مستقیم با گوگل)</label><input id="rEmail" name="email" type="email" class="en" dir="ltr" placeholder="example@gmail.com" autocomplete="email"></div>
       <div style="position:absolute!important;left:-9999px!important;top:auto!important;width:1px!important;height:1px!important;overflow:hidden!important;opacity:0!important;pointer-events:none!important;" aria-hidden="true">
         <input type="text" name="tale" value="" tabindex="-1" autocomplete="off" aria-hidden="true">
@@ -371,7 +402,6 @@
 <script src="/ui/jalali.browser.js?v=2"></script>
 <script src="/ui/ui.js?v=care-4"></script>
 <script src="/CardStack.js?v=5"></script>
-<script src="/OneTimeCode.js"></script>
-<script src="/landing.js?v=csp-1"></script>
+<script src="/landing.js?v=pw-ui-1"></script>
 </body>
 </html>

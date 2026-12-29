@@ -133,8 +133,8 @@ async function freePort() {
       for(const role of ['member','coach','admin']) {
         const page=await open(role);
         if(role==='member') {
-          await page.locator('#lUser').fill(browserUsers.member.username);await page.locator('.otp-field').fill('123456');
-          await page.locator('#otpMount [data-phase="ok"]').waitFor();await page.locator('#loginBtn').click();
+          await page.locator('#lUser').fill(browserUsers.member.username);await page.locator('#lPass').fill('123456');
+          await page.locator('#loginBtn').click();
         } else {
           await page.locator('#loginForm [name=username]').fill(browserUsers[role].username);
           await page.locator('#loginForm [name=password]').fill(password);await page.locator('#loginForm [type=submit]').click();

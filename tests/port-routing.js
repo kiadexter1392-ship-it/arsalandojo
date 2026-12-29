@@ -97,8 +97,7 @@ async function freePort() {
       member.on('request', request => { if (request.url().includes('/api/')) memberApis.push(new URL(request.url()).pathname); });
       await member.goto(memberUrl, { waitUntil: 'domcontentloaded' });
       await member.locator('#lUser').fill('kia');
-      await member.locator('.otp-field').fill('123456');
-      await member.locator('#otpMount [data-phase="ok"]').waitFor();
+      await member.locator('#lPass').fill('123456');
       await member.locator('#loginBtn').click();
       await member.waitForURL(coach + '/member/panel');
       await member.locator('#meAvatar .avatar').waitFor();

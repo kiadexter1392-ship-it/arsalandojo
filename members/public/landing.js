@@ -460,24 +460,71 @@
     openPaymentBtn.addEventListener('click', openTuitionPaymentModal);
   }
 
-  /* ── One-Time Code (as password field) ── */
-  var otpInstance = null;
-  var otpCode = '';
-  function initOTP() {
-    var mount = document.getElementById('otpMount');
-    if (mount && window.OneTimeCode && window.OneTimeCode.mount && !otpInstance) {
-      otpInstance = window.OneTimeCode.mount(mount, {
-        length: 6,
-        answer: 'Accept',
-        onChange: function (code) { otpCode = code; },
-        onVerify: function (code) {
-          otpCode = code;
-          showToast('کد وارد شد', 'ok');
-        }
-      });
-    }
+  /* ── Password Visibility Toggle (Eye Icon) ── */
+  document.querySelectorAll('[data-toggle-password]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var targetId = btn.getAttribute('data-toggle-password');
+      var input = targetId ? document.getElementById(targetId) : null;
+      if (!input) return;
+      var show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+      btn.setAttribute('aria-label', show ? 'مخفی کردن رمز عبور' : 'نمایش رمز عبور');
+    });
+  });
+
+  /* ── Live Registration Password Checklist (matches shared/security.js) ── */
+  var COMMON_WEAK_PASSWORDS = new Set([
+    '12345678', '123456789', '1234567890', '87654321', '987654321',
+    '00000000', '11111111', '22222222', '33333333', '44444444',
+    '55555555', '66666666', '77777777', '88888888', '99999999',
+    'password', 'password1', 'password12', 'password123', 'pass1234',
+    'qwerty12', 'qwerty123', 'qwertyui', 'asdfghjk', 'zxcvbnm1',
+    'admin123', 'admin1234', 'root1234', 'letmein1', 'welcome1',
+    'abc12345', 'abcdef12', 'abcdefgh', 'iloveyou', '1q2w3e4r',
+    'arsalan1', 'arsalan12', 'arsalan123', 'karate12', 'karate123',
+    'dojo1234', 'dojo12345', 'iran1234', 'iran12345', 'tehran123'
+  ]);
+
+  function isSequentialRun(str) {
+    var s = String(str || '').toLowerCase();
+    var asc = '0123456789abcdefghijklmnopqrstuvwxyz';
+    var desc = 'zyxwvutsrqponmlkjihgfedcba9876543210';
+    return asc.indexOf(s) !== -1 || desc.indexOf(s) !== -1;
   }
-  initOTP();
+
+  var rPassInput = document.getElementById('rPass');
+  var rPass2Input = document.getElementById('rPass2');
+  var rUserInput = registerForm ? registerForm.querySelector('[name="username"]') : null;
+  var pwRulesList = document.getElementById('pwRules');
+
+  function updatePwRules() {
+    if (!pwRulesList || !rPassInput) return;
+    var pw = rPassInput.value || '';
+    var pw2 = rPass2Input ? (rPass2Input.value || '') : '';
+    var uname = rUserInput ? String(rUserInput.value || '').trim().toLowerCase() : '';
+    var hasPw = pw.length > 0;
+    var lower = pw.trim().toLowerCase();
+
+    var results = {
+      length: pw.length >= 8 && pw.length <= 512,
+      common: hasPw && !COMMON_WEAK_PASSWORDS.has(lower),
+      repeat: hasPw && !/^(.)\1+$/.test(pw),
+      sequential: hasPw && !(pw.length <= 12 && isSequentialRun(pw)),
+      username: hasPw && !(uname.length >= 4 && (lower === uname || lower.indexOf(uname) !== -1)),
+      match: hasPw && pw2.length > 0 && pw === pw2
+    };
+
+    Object.keys(results).forEach(function (key) {
+      var item = pwRulesList.querySelector('[data-rule="' + key + '"]');
+      if (item) item.classList.toggle('met', Boolean(results[key]));
+    });
+  }
+
+  if (rPassInput) rPassInput.addEventListener('input', updatePwRules);
+  if (rPass2Input) rPass2Input.addEventListener('input', updatePwRules);
+  if (rUserInput) rUserInput.addEventListener('input', updatePwRules);
+  updatePwRules();
 
   /* ── Google Sign-In directly into Member /panel (or pre-filled Register) ── */
   window.__dojoHandleGoogleIdToken = function (idToken) {
@@ -537,7 +584,7 @@
     showAuthMsg('');
     var btn = document.getElementById('loginBtn');
     btn.disabled = true; btn.textContent = '...';
-    var password = (otpInstance && otpInstance.getValue ? otpInstance.getValue() : otpCode) || document.getElementById('lPass')?.value || '';
+    var password = document.getElementById('lPass')?.value || '';
     var taleInput = loginForm.querySelector('input[name="tale"]');
     UI.api('/api/login', {
       method: 'POST',
@@ -556,7 +603,6 @@
     }).catch(function (err) {
       showToast(err.message, 'warn');
       btn.disabled = false; btn.textContent = 'ورود';
-      if (otpInstance) { otpInstance.reset(); }
     });
   });
 
