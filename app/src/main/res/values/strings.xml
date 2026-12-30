@@ -62,8 +62,8 @@
     <string name="arena_fab_label">مسابقه شنا</string>
     <string name="arena_title">آرنا مسابقه شنا</string>
     <string name="arena_subtitle">شمارش هوشمند، لیدربرد ماهانه و دوئل ۱ به ۱</string>
-    <string name="arena_auth_sheet_subtitle">برای شرکت در مسابقه شنا، ثبت رکورد ماهانه، دوئل ۱ به ۱ و بررسی حرکت با هوش مصنوعی جمنای با گوگل وارد شوید.</string>
+    <string name="arena_auth_sheet_subtitle">برای شرکت در مسابقه شنا، ثبت رکورد ماهانه و دوئل ۱ به ۱ با گوگل وارد شوید.</string>
     <string name="arena_camera_permission_title">دسترسی دوربین برای شمارش هوشمند</string>
-    <string name="arena_camera_permission_body">برای تشخیص خودکار حرکت شنا و ارسال فریم‌ها به هوش مصنوعی جمنای، دسترسی دوربین لازم است.</string>
+    <string name="arena_camera_permission_body">برای تشخیص خودکار بدن و نمایش چوب‌خط حرکت شنا روی صفحه، دسترسی دوربین لازم است.</string>
     <string name="arena_camera_permission_btn">فعال‌سازی دوربین</string>
 </resources>

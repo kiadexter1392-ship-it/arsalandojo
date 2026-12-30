@@ -9,7 +9,7 @@ import com.google.firebase.firestore.ServerTimestamp
 import java.util.Locale
 
 enum class PushUpMode(val raw: String, val labelFa: String, val shortFa: String) {
-    CAMERA_AI("CAMERA_AI", "دوربین + هوش مصنوعی جمنای", "دوربین AI"),
+    CAMERA_AI("CAMERA_AI", "دوربین هوشمند (تشخیص بدن)", "دوربین"),
     SENSOR("SENSOR", "سنسور زیر سینه", "سنسور"),
     MANUAL("MANUAL", "شمارش لمسی", "لمسی");
 

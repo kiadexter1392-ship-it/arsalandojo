@@ -14,6 +14,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -36,7 +37,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -61,7 +61,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -69,8 +68,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -99,13 +101,46 @@ import com.example.ui.theme.DojoPurpleImperial
 import com.example.ui.theme.DojoPurpleOrchid
 import com.example.ui.theme.DojoPurpleRoyal
 import com.example.ui.theme.DojoRed
-import com.example.ui.theme.DojoRedSoft
 import com.example.ui.viewmodel.AiCheckState
 import com.example.ui.viewmodel.PushUpArenaViewModel
 import com.example.util.JalaliCalendar
+import com.example.util.PoseOverlayFrame
 import com.example.util.PushUpCameraAnalyzer
 import com.example.util.PushUpSensorCounter
+import com.google.mlkit.vision.pose.PoseLandmark
 import java.util.concurrent.Executors
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+private val STICK_FIGURE_BONES = listOf(
+    PoseLandmark.LEFT_SHOULDER to PoseLandmark.RIGHT_SHOULDER,
+    PoseLandmark.LEFT_SHOULDER to PoseLandmark.LEFT_ELBOW,
+    PoseLandmark.LEFT_ELBOW to PoseLandmark.LEFT_WRIST,
+    PoseLandmark.RIGHT_SHOULDER to PoseLandmark.RIGHT_ELBOW,
+    PoseLandmark.RIGHT_ELBOW to PoseLandmark.RIGHT_WRIST,
+    PoseLandmark.LEFT_SHOULDER to PoseLandmark.LEFT_HIP,
+    PoseLandmark.RIGHT_SHOULDER to PoseLandmark.RIGHT_HIP,
+    PoseLandmark.LEFT_HIP to PoseLandmark.RIGHT_HIP,
+    PoseLandmark.LEFT_HIP to PoseLandmark.LEFT_KNEE,
+    PoseLandmark.LEFT_KNEE to PoseLandmark.LEFT_ANKLE,
+    PoseLandmark.RIGHT_HIP to PoseLandmark.RIGHT_KNEE,
+    PoseLandmark.RIGHT_KNEE to PoseLandmark.RIGHT_ANKLE
+)
+
+private val STICK_FIGURE_JOINTS = intArrayOf(
+    PoseLandmark.LEFT_SHOULDER,
+    PoseLandmark.RIGHT_SHOULDER,
+    PoseLandmark.LEFT_ELBOW,
+    PoseLandmark.RIGHT_ELBOW,
+    PoseLandmark.LEFT_WRIST,
+    PoseLandmark.RIGHT_WRIST,
+    PoseLandmark.LEFT_HIP,
+    PoseLandmark.RIGHT_HIP,
+    PoseLandmark.LEFT_KNEE,
+    PoseLandmark.RIGHT_KNEE,
+    PoseLandmark.LEFT_ANKLE,
+    PoseLandmark.RIGHT_ANKLE
+)
 
 @Composable
 internal fun PushUpPlayTab(
@@ -134,7 +169,7 @@ internal fun PushUpPlayTab(
         )
     }
     var useFrontCamera by remember { mutableStateOf(true) }
-    var capturedFramesCount by remember { mutableIntStateOf(0) }
+    var poseFrame by remember { mutableStateOf(PoseOverlayFrame()) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -145,25 +180,34 @@ internal fun PushUpPlayTab(
     val isRunningRef = remember { mutableStateOf(isRunning) }
     isRunningRef.value = isRunning
 
+    val useFrontCameraRef = remember { mutableStateOf(useFrontCamera) }
+    useFrontCameraRef.value = useFrontCamera
+
     val cameraAnalyzer = remember {
         PushUpCameraAnalyzer(
             isActiveProvider = { isRunningRef.value },
-            onRepCounted = {
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    viewModel.incrementRep()
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                }
+            isFrontCameraProvider = { useFrontCameraRef.value },
+            onPoseUpdated = { frame ->
+                poseFrame = frame
             },
-            onStateChanged = { isDown, motion ->
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    viewModel.updateDetectionState(
-                        isDown = isDown,
-                        motion = motion,
-                        hintFa = if (isDown) "پایین رفتن تشخیص داده شد" else "آماده تکرار بعدی"
-                    )
-                }
+            onRepCounted = {
+                viewModel.incrementRep()
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            },
+            onStateChanged = { isDown, motion, hint ->
+                viewModel.updateDetectionState(
+                    isDown = isDown,
+                    motion = motion,
+                    hintFa = hint
+                )
             }
         )
+    }
+
+    DisposableEffect(cameraAnalyzer) {
+        onDispose {
+            cameraAnalyzer.close()
+        }
     }
 
     val sensorCounter = remember(context) {
@@ -188,13 +232,6 @@ internal fun PushUpPlayTab(
         onDispose {
             sensorCounter.stop()
         }
-    }
-
-    DisposableEffect(isRunning, elapsedSeconds) {
-        if (selectedMode == PushUpMode.CAMERA_AI) {
-            capturedFramesCount = cameraAnalyzer.keyframeCount()
-        }
-        onDispose { }
     }
 
     LazyColumn(
@@ -317,7 +354,7 @@ internal fun PushUpPlayTab(
             }
         }
 
-        // Live detector surface (Camera / Sensor / Manual)
+        // Live detector surface (Camera + Stick-Figure Skeleton / Sensor / Manual)
         item(key = "live_stage") {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -336,7 +373,7 @@ internal fun PushUpPlayTab(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(220.dp)
+                                        .height(320.dp)
                                         .clip(RoundedCornerShape(18.dp))
                                         .background(Color.Black)
                                 ) {
@@ -346,6 +383,17 @@ internal fun PushUpPlayTab(
                                         analyzer = cameraAnalyzer,
                                         modifier = Modifier.fillMaxSize()
                                     )
+
+                                    if (poseFrame.isBodyDetected) {
+                                        PushUpSkeletonOverlay(
+                                            frame = poseFrame,
+                                            isPhaseDown = isPhaseDown || poseFrame.isDownPhase,
+                                            isRunning = isRunning,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .testTag("pushup_skeleton_overlay")
+                                        )
+                                    }
 
                                     // Overlay status & camera switch
                                     Row(
@@ -368,10 +416,21 @@ internal fun PushUpPlayTab(
                                                     modifier = Modifier
                                                         .size(8.dp)
                                                         .clip(CircleShape)
-                                                        .background(if (isRunning) DojoGreen else DojoGold)
+                                                        .background(
+                                                            when {
+                                                                poseFrame.isBodyDetected && isPhaseDown -> DojoGold
+                                                                poseFrame.isBodyDetected -> DojoGreen
+                                                                else -> DojoGold
+                                                            }
+                                                        )
                                                 )
                                                 Text(
-                                                    text = if (isRunning) "ضبط فعال • ${JalaliCalendar.faNum(capturedFramesCount)} فریم" else "دوربین آماده",
+                                                    text = when {
+                                                        poseFrame.isBodyDetected && isRunning -> "در حال شمارش • بدن در کادر"
+                                                        poseFrame.isBodyDetected -> "بدن تشخیص داده شد"
+                                                        isRunning -> "در جستجوی بدن..."
+                                                        else -> "دوربین آماده"
+                                                    },
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = Color.White
                                                 )
@@ -379,7 +438,11 @@ internal fun PushUpPlayTab(
                                         }
 
                                         IconButton(
-                                            onClick = { useFrontCamera = !useFrontCamera },
+                                            onClick = {
+                                                val nextFront = !useFrontCamera
+                                                useFrontCamera = nextFront
+                                                poseFrame = PoseOverlayFrame(isMirrored = nextFront)
+                                            },
                                             modifier = Modifier
                                                 .clip(CircleShape)
                                                 .background(DojoInk.copy(alpha = 0.6f))
@@ -393,21 +456,28 @@ internal fun PushUpPlayTab(
                                         }
                                     }
 
-                                    // Bottom motion indicator
+                                    // Bottom status & depth indicator
                                     Column(
                                         modifier = Modifier
                                             .align(Alignment.BottomCenter)
                                             .fillMaxWidth()
                                             .background(
                                                 Brush.verticalGradient(
-                                                    listOf(Color.Transparent, DojoInk.copy(alpha = 0.78f))
+                                                    listOf(Color.Transparent, DojoInk.copy(alpha = 0.80f))
                                                 )
                                             )
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
+                                        val angleText = poseFrame.elbowAngleDeg?.let {
+                                            "زاویه آرنج: ${JalaliCalendar.faNum(it.roundToInt())}° • "
+                                        }.orEmpty()
                                         Text(
-                                            text = if (isRunning) sensorHintFa else "گوشی را طوری قرار دهید که کل حرکت شنا داخل کادر باشد",
+                                            text = when {
+                                                isRunning -> angleText + sensorHintFa
+                                                poseFrame.isBodyDetected -> angleText + "چوب‌خط بدن فعال است — آماده شروع"
+                                                else -> "گوشی را طوری قرار دهید که کل بدن شما داخل کادر باشد"
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = Color.White
                                         )
@@ -417,7 +487,7 @@ internal fun PushUpPlayTab(
                                                 .fillMaxWidth()
                                                 .height(6.dp)
                                                 .clip(RoundedCornerShape(3.dp)),
-                                            color = if (isPhaseDown) DojoGold else DojoPurpleOrchid,
+                                            color = if (isPhaseDown) DojoGold else DojoGreen,
                                             trackColor = Color.White.copy(alpha = 0.25f)
                                         )
                                     }
@@ -608,11 +678,9 @@ internal fun PushUpPlayTab(
                             onClick = {
                                 if (isRunning) {
                                     viewModel.stopSet()
-                                    capturedFramesCount = cameraAnalyzer.keyframeCount()
                                 } else {
                                     if (elapsedSeconds == 0 && selectedMode == PushUpMode.CAMERA_AI) {
-                                        cameraAnalyzer.clearKeyframes()
-                                        capturedFramesCount = 0
+                                        cameraAnalyzer.resetTracking()
                                     }
                                     viewModel.startSet()
                                 }
@@ -634,15 +702,14 @@ internal fun PushUpPlayTab(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = if (isRunning) "توقف" else "شروع مسابقه",
+                                text = if (isRunning) "توقف" else "شروع شنا زدن با بال",
                                 fontWeight = FontWeight.Bold
                             )
                         }
 
                         OutlinedButton(
                             onClick = {
-                                cameraAnalyzer.clearKeyframes()
-                                capturedFramesCount = 0
+                                cameraAnalyzer.resetTracking()
                                 viewModel.resetSet()
                             },
                             modifier = Modifier
@@ -660,52 +727,11 @@ internal fun PushUpPlayTab(
                         }
                     }
 
-                    // Gemini AI Accuracy Verification button (in Camera mode)
-                    if (selectedMode == PushUpMode.CAMERA_AI && hasCameraPermission) {
-                        OutlinedButton(
-                            onClick = {
-                                val frames = cameraAnalyzer.snapshotKeyframes()
-                                capturedFramesCount = frames.size
-                                viewModel.verifyWithGemini(frames)
-                            },
-                            enabled = aiState !is AiCheckState.Analyzing && !isSaving,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("verify_with_gemini_btn"),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.2.dp, DojoGoldDark)
-                        ) {
-                            if (aiState is AiCheckState.Analyzing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = DojoGoldDark
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("جمنای در حال تحلیل حرکت...", color = DojoInk)
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = DojoGoldDark,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "تایید و شمارش دقیق با جمنای (${JalaliCalendar.faNum(capturedFramesCount)} فریم)",
-                                    color = DojoInk,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
-
                     // Save to monthly leaderboard / duel button
                     val repsToSave = (aiState as? AiCheckState.Verified)?.result?.verifiedReps ?: repCount
                     Button(
                         onClick = { viewModel.saveCurrentSession() },
-                        enabled = repsToSave > 0 && !isSaving && aiState !is AiCheckState.Analyzing,
+                        enabled = repsToSave > 0 && !isSaving,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
@@ -741,89 +767,6 @@ internal fun PushUpPlayTab(
                     }
                 }
             }
-        }
-
-        // Gemini AI Feedback Card
-        when (aiState) {
-            is AiCheckState.Verified -> {
-                item(key = "ai_verified_card") {
-                    val res = aiState.result
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        color = DojoGreenSoft,
-                        border = BorderStroke(1.dp, DojoGreen.copy(alpha = 0.45f))
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = DojoGreen,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = "تایید شده توسط هوش مصنوعی جمنای",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = DojoInk
-                                    )
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = DojoGreen
-                                ) {
-                                    Text(
-                                        text = "فرم ${JalaliCalendar.faNum(res.formScore)}/۱۰۰",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "تعداد شمارش‌شده توسط جمنای: ${JalaliCalendar.faNum(res.verifiedReps)} شنا",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = DojoInk
-                            )
-                            Text(text = "• عمق حرکت: ${res.depthNoteFa}", style = MaterialTheme.typography.bodySmall, color = DojoInk)
-                            Text(text = "• راستای بدن: ${res.postureNoteFa}", style = MaterialTheme.typography.bodySmall, color = DojoInk)
-                            Text(text = res.summaryFa, style = MaterialTheme.typography.bodySmall, color = DojoMuted)
-                        }
-                    }
-                }
-            }
-            is AiCheckState.Error -> {
-                item(key = "ai_error_card") {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(18.dp),
-                        color = DojoRedSoft,
-                        border = BorderStroke(1.dp, DojoRed.copy(alpha = 0.45f))
-                    ) {
-                        Text(
-                            text = aiState.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = DojoRed,
-                            modifier = Modifier.padding(14.dp)
-                        )
-                    }
-                }
-            }
-            else -> Unit
         }
 
         // Personal recent records
@@ -886,7 +829,7 @@ internal fun PushUpPlayTab(
                                         color = DojoGreenSoft
                                     ) {
                                         Text(
-                                            text = "AI ${JalaliCalendar.faNum(session.formScore)}",
+                                            text = "فرم ${JalaliCalendar.faNum(session.formScore)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = DojoGreen,
                                             fontWeight = FontWeight.Bold,
@@ -905,6 +848,153 @@ internal fun PushUpPlayTab(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PushUpSkeletonOverlay(
+    frame: PoseOverlayFrame,
+    isPhaseDown: Boolean,
+    isRunning: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val boneColor = when {
+        isPhaseDown -> DojoGold
+        isRunning -> DojoGreen
+        else -> DojoPurpleOrchid
+    }
+
+    Canvas(modifier = modifier) {
+        val srcW = frame.imageWidth.toFloat()
+        val srcH = frame.imageHeight.toFloat()
+        if (srcW <= 0f || srcH <= 0f) return@Canvas
+
+        // Match PreviewView.ScaleType.FILL_CENTER projection
+        val scale = maxOf(size.width / srcW, size.height / srcH)
+        val offsetX = (size.width - srcW * scale) / 2f
+        val offsetY = (size.height - srcH * scale) / 2f
+
+        fun mapPoint(type: Int): Offset? {
+            val pt = frame.landmarks[type] ?: return null
+            val px = if (frame.isMirrored) srcW - pt.x else pt.x
+            return Offset(offsetX + px * scale, offsetY + pt.y * scale)
+        }
+
+        val glowStroke = 10.dp.toPx()
+        val lineStroke = 3.5.dp.toPx()
+        val jointRadius = 5.5.dp.toPx()
+        val jointCoreRadius = 2.4.dp.toPx()
+
+        // Classic stick-man bones (arms, shoulders, torso, hips, legs)
+        for ((startType, endType) in STICK_FIGURE_BONES) {
+            val start = mapPoint(startType) ?: continue
+            val end = mapPoint(endType) ?: continue
+            drawLine(
+                color = boneColor.copy(alpha = 0.34f),
+                start = start,
+                end = end,
+                strokeWidth = glowStroke,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = Color.White,
+                start = start,
+                end = end,
+                strokeWidth = lineStroke,
+                cap = StrokeCap.Round
+            )
+        }
+
+        // Center spine line (midpoint of shoulders -> midpoint of hips)
+        val lShoulder = mapPoint(PoseLandmark.LEFT_SHOULDER)
+        val rShoulder = mapPoint(PoseLandmark.RIGHT_SHOULDER)
+        val lHip = mapPoint(PoseLandmark.LEFT_HIP)
+        val rHip = mapPoint(PoseLandmark.RIGHT_HIP)
+        val shoulderMid = if (lShoulder != null && rShoulder != null) {
+            Offset((lShoulder.x + rShoulder.x) / 2f, (lShoulder.y + rShoulder.y) / 2f)
+        } else {
+            lShoulder ?: rShoulder
+        }
+        val hipMid = if (lHip != null && rHip != null) {
+            Offset((lHip.x + rHip.x) / 2f, (lHip.y + rHip.y) / 2f)
+        } else {
+            lHip ?: rHip
+        }
+        if (shoulderMid != null && hipMid != null) {
+            drawLine(
+                color = boneColor.copy(alpha = 0.4f),
+                start = shoulderMid,
+                end = hipMid,
+                strokeWidth = glowStroke,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = boneColor,
+                start = shoulderMid,
+                end = hipMid,
+                strokeWidth = lineStroke,
+                cap = StrokeCap.Round
+            )
+        }
+
+        // Head circle + neck line
+        val nose = mapPoint(PoseLandmark.NOSE)
+        if (nose != null) {
+            val lEar = mapPoint(PoseLandmark.LEFT_EAR)
+            val rEar = mapPoint(PoseLandmark.RIGHT_EAR)
+            val headRadius = when {
+                lEar != null && rEar != null ->
+                    (hypot(lEar.x - rEar.x, lEar.y - rEar.y) * 0.62f)
+                shoulderMid != null ->
+                    (hypot(nose.x - shoulderMid.x, nose.y - shoulderMid.y) * 0.48f)
+                else -> 18.dp.toPx()
+            }.coerceIn(14.dp.toPx(), 42.dp.toPx())
+
+            if (shoulderMid != null) {
+                drawLine(
+                    color = boneColor.copy(alpha = 0.34f),
+                    start = nose,
+                    end = shoulderMid,
+                    strokeWidth = glowStroke * 0.85f,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = Color.White,
+                    start = nose,
+                    end = shoulderMid,
+                    strokeWidth = lineStroke,
+                    cap = StrokeCap.Round
+                )
+            }
+
+            drawCircle(
+                color = boneColor.copy(alpha = 0.32f),
+                radius = headRadius,
+                center = nose,
+                style = Stroke(width = glowStroke * 0.8f)
+            )
+            drawCircle(
+                color = Color.White,
+                radius = headRadius,
+                center = nose,
+                style = Stroke(width = lineStroke)
+            )
+        }
+
+        // Joint dots
+        for (jointType in STICK_FIGURE_JOINTS) {
+            val pt = mapPoint(jointType) ?: continue
+            drawCircle(
+                color = boneColor,
+                radius = jointRadius,
+                center = pt
+            )
+            drawCircle(
+                color = Color.White,
+                radius = jointCoreRadius,
+                center = pt
+            )
         }
     }
 }
@@ -951,7 +1041,11 @@ private fun CameraPreviewSurface(
 ) {
     val context = LocalContext.current
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
-    val previewView = remember { PreviewView(context) }
+    val previewView = remember {
+        PreviewView(context).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+        }
+    }
 
     DisposableEffect(useFrontCamera, lifecycleOwner) {
         val providerFuture = ProcessCameraProvider.getInstance(context)

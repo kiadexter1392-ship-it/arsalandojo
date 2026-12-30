@@ -1,160 +1,281 @@
 package com.example.util
 
-import android.graphics.Bitmap
-import android.graphics.Matrix
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import androidx.annotation.OptIn
+import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.pose.Pose
+import com.google.mlkit.vision.pose.PoseDetection
+import com.google.mlkit.vision.pose.PoseDetector
+import com.google.mlkit.vision.pose.PoseLandmark
+import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
+
+data class PosePoint(
+    val x: Float,
+    val y: Float,
+    val likelihood: Float
+)
+
+data class PoseOverlayFrame(
+    val imageWidth: Int = 0,
+    val imageHeight: Int = 0,
+    val isMirrored: Boolean = true,
+    val landmarks: Map<Int, PosePoint> = emptyMap(),
+    val elbowAngleDeg: Float? = null,
+    val isDownPhase: Boolean = false
+) {
+    val isBodyDetected: Boolean
+        get() = imageWidth > 0 && imageHeight > 0 && landmarks.size >= 4
+}
 
 /**
- * Real-time CameraX ImageAnalysis analyzer for push-up counting.
+ * Real-time CameraX analyzer powered by on-device ML Kit Pose Detection.
  *
- * Uses center-region luminance & vertical motion tracking with adaptive hysteresis
- * to count down/up cycles live on-device, while keeping a chronological rolling buffer
- * of downscaled JPEG-friendly Bitmaps (<= 384px wide) for high-accuracy Gemini AI verification.
+ * Extracts upright body landmarks continuously so the UI can draw a live stick-figure
+ * skeleton overlay directly on top of the camera preview, and counts push-up reps
+ * using smoothed elbow flexion angles with adaptive hysteresis when a set is running.
  */
 class PushUpCameraAnalyzer(
     private val isActiveProvider: () -> Boolean,
+    private val isFrontCameraProvider: () -> Boolean,
+    private val onPoseUpdated: (PoseOverlayFrame) -> Unit,
     private val onRepCounted: () -> Unit,
-    private val onStateChanged: (isDown: Boolean, motionScore: Float) -> Unit,
-    private val maxKeyframes: Int = 14
+    private val onStateChanged: (isDown: Boolean, motionScore: Float, hintFa: String) -> Unit
 ) : ImageAnalysis.Analyzer {
 
-    private var smoothedLuma = -1f
-    private var baselineLuma = -1f
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val isClosed = AtomicBoolean(false)
+
+    private val detector: PoseDetector by lazy {
+        val options = PoseDetectorOptions.Builder()
+            .setDetectorMode(PoseDetectorOptions.STREAM_MODE)
+            .build()
+        PoseDetection.getClient(options)
+    }
+
+    private var smoothedElbowAngle = -1f
     private var inDownPhase = false
     private var lastRepTimeMs = 0L
-    private var lastKeyframeMs = 0L
     private var lastStateUpdateMs = 0L
 
-    private val keyframesLock = Any()
-    private val keyframes = ArrayDeque<Bitmap>()
-
-    fun clearKeyframes() {
-        synchronized(keyframesLock) {
-            keyframes.clear()
-        }
-        smoothedLuma = -1f
-        baselineLuma = -1f
+    fun resetTracking() {
+        smoothedElbowAngle = -1f
         inDownPhase = false
         lastRepTimeMs = 0L
-        lastKeyframeMs = 0L
+        lastStateUpdateMs = 0L
     }
 
-    fun snapshotKeyframes(): List<Bitmap> = synchronized(keyframesLock) {
-        keyframes.toList()
+    fun close() {
+        if (isClosed.compareAndSet(false, true)) {
+            runCatching { detector.close() }
+        }
     }
 
-    fun keyframeCount(): Int = synchronized(keyframesLock) { keyframes.size }
+    @OptIn(ExperimentalGetImage::class)
+    override fun analyze(imageProxy: ImageProxy) {
+        if (isClosed.get()) {
+            imageProxy.close()
+            return
+        }
 
-    override fun analyze(image: ImageProxy) {
-        try {
-            if (!isActiveProvider()) return
+        val mediaImage = imageProxy.image
+        if (mediaImage == null) {
+            imageProxy.close()
+            return
+        }
 
-            val yPlane = image.planes.firstOrNull() ?: return
-            val buffer = yPlane.buffer
-            val rowStride = yPlane.rowStride
-            val pixelStride = yPlane.pixelStride
-            val width = image.width
-            val height = image.height
+        val rotationDegrees = imageProxy.imageInfo.rotationDegrees
+        val uprightWidth = if (rotationDegrees == 90 || rotationDegrees == 270) {
+            imageProxy.height
+        } else {
+            imageProxy.width
+        }
+        val uprightHeight = if (rotationDegrees == 90 || rotationDegrees == 270) {
+            imageProxy.width
+        } else {
+            imageProxy.height
+        }
+        val mirrored = isFrontCameraProvider()
 
-            // Sample central 50% horizontal x 60% vertical band (athlete's torso/head motion zone)
-            val startX = width / 4
-            val endX = (width * 3) / 4
-            val startY = height / 5
-            val endY = (height * 4) / 5
-            val step = 6
+        val inputImage = try {
+            InputImage.fromMediaImage(mediaImage, rotationDegrees)
+        } catch (_: Exception) {
+            imageProxy.close()
+            return
+        }
 
-            var sum = 0L
-            var count = 0
-            for (y in startY until endY step step) {
-                val rowOffset = y * rowStride
-                for (x in startX until endX step step) {
-                    val idx = rowOffset + x * pixelStride
-                    if (idx in 0 until buffer.limit()) {
-                        sum += (buffer.get(idx).toInt() and 0xFF)
-                        count++
+        detector.process(inputImage)
+            .addOnSuccessListener { pose ->
+                if (!isClosed.get()) {
+                    handlePoseResult(pose, uprightWidth, uprightHeight, mirrored)
+                }
+            }
+            .addOnFailureListener {
+                if (!isClosed.get()) {
+                    mainHandler.post {
+                        onPoseUpdated(PoseOverlayFrame(isMirrored = mirrored))
                     }
                 }
             }
-            if (count == 0) return
-
-            val meanLuma = sum.toFloat() / count.toFloat()
-            if (smoothedLuma < 0f) {
-                smoothedLuma = meanLuma
-                baselineLuma = meanLuma
-                return
+            .addOnCompleteListener {
+                imageProxy.close()
             }
+    }
 
-            smoothedLuma = smoothedLuma * 0.65f + meanLuma * 0.35f
-            baselineLuma = baselineLuma * 0.96f + smoothedLuma * 0.04f
+    private fun handlePoseResult(
+        pose: Pose,
+        uprightWidth: Int,
+        uprightHeight: Int,
+        mirrored: Boolean
+    ) {
+        val visibleLandmarks = HashMap<Int, PosePoint>(TRACKED_LANDMARK_TYPES.size)
+        for (type in TRACKED_LANDMARK_TYPES) {
+            val lm = pose.getPoseLandmark(type) ?: continue
+            if (lm.inFrameLikelihood >= DRAW_CONFIDENCE_THRESHOLD) {
+                visibleLandmarks[type] = PosePoint(
+                    x = lm.position.x,
+                    y = lm.position.y,
+                    likelihood = lm.inFrameLikelihood
+                )
+            }
+        }
 
-            val deviation = abs(smoothedLuma - baselineLuma)
-            val normalizedMotion = (deviation / 22f).coerceIn(0f, 1f)
-            val now = SystemClock.elapsedRealtime()
+        val elbowAngle = computeAverageElbowAngle(pose)
+        val now = SystemClock.elapsedRealtime()
+        val isActive = isActiveProvider()
 
-            // Adaptive hysteresis loop: strong change enters DOWN phase, returning near baseline counts rep
-            if (!inDownPhase && deviation > 9.5f) {
-                inDownPhase = true
-                onStateChanged(true, normalizedMotion)
-                captureKeyframeIfDue(image, now, force = true)
-            } else if (inDownPhase && deviation < 4.5f) {
-                inDownPhase = false
-                if (now - lastRepTimeMs >= 420L) {
-                    lastRepTimeMs = now
-                    onRepCounted()
-                }
-                onStateChanged(false, normalizedMotion)
-                captureKeyframeIfDue(image, now, force = false)
+        if (isActive && elbowAngle != null) {
+            smoothedElbowAngle = if (smoothedElbowAngle < 0f) {
+                elbowAngle
             } else {
-                if (now - lastStateUpdateMs >= 140L) {
-                    lastStateUpdateMs = now
-                    onStateChanged(inDownPhase, normalizedMotion)
-                }
-                if (now - lastKeyframeMs >= 1600L) {
-                    captureKeyframeIfDue(image, now, force = false)
-                }
+                smoothedElbowAngle * 0.55f + elbowAngle * 0.45f
             }
-        } finally {
-            image.close()
+
+            // Progress rises toward 1f as arms bend down from straight (~165 deg) to bottom (~85 deg)
+            val normalizedDepth = ((165f - smoothedElbowAngle) / 80f).coerceIn(0f, 1f)
+
+            if (!inDownPhase && smoothedElbowAngle < DOWN_ANGLE_THRESHOLD) {
+                inDownPhase = true
+                lastStateUpdateMs = now
+                postStateChanged(true, normalizedDepth, "عالی! حالا بالا بیایید")
+            } else if (inDownPhase && smoothedElbowAngle > UP_ANGLE_THRESHOLD) {
+                inDownPhase = false
+                lastStateUpdateMs = now
+                if (now - lastRepTimeMs >= MIN_REP_INTERVAL_MS) {
+                    lastRepTimeMs = now
+                    mainHandler.post { onRepCounted() }
+                }
+                postStateChanged(false, normalizedDepth, "آفرین! تکرار ثبت شد")
+            } else if (now - lastStateUpdateMs >= STATE_UPDATE_INTERVAL_MS) {
+                lastStateUpdateMs = now
+                val hint = if (inDownPhase) "پایین هستید — فشار بیاورید بالا" else "آماده تکرار بعدی"
+                postStateChanged(inDownPhase, normalizedDepth, hint)
+            }
+        } else if (isActive && visibleLandmarks.size < 4 && now - lastStateUpdateMs >= 300L) {
+            lastStateUpdateMs = now
+            postStateChanged(false, 0f, "بدن را کامل داخل کادر قرار دهید")
+        }
+
+        val frame = PoseOverlayFrame(
+            imageWidth = uprightWidth,
+            imageHeight = uprightHeight,
+            isMirrored = mirrored,
+            landmarks = visibleLandmarks,
+            elbowAngleDeg = if (smoothedElbowAngle >= 0f && isActive) smoothedElbowAngle else elbowAngle,
+            isDownPhase = inDownPhase
+        )
+        mainHandler.post {
+            onPoseUpdated(frame)
         }
     }
 
-    private fun captureKeyframeIfDue(image: ImageProxy, nowMs: Long, force: Boolean) {
-        val minGap = if (force) 650L else 1200L
-        if (nowMs - lastKeyframeMs < minGap) return
-        lastKeyframeMs = nowMs
-
-        val rawBitmap = runCatching { image.toBitmap() }.getOrNull() ?: return
-        val rotated = rotateAndScale(rawBitmap, image.imageInfo.rotationDegrees.toFloat(), 360)
-        if (rotated !== rawBitmap) rawBitmap.recycle()
-
-        synchronized(keyframesLock) {
-            if (keyframes.size >= maxKeyframes) {
-                // Keep evenly distributed coverage across the entire set
-                val dropIndex = if (keyframes.size > 4) 1 + (keyframes.size / 3) else 0
-                val list = keyframes.toMutableList()
-                list.removeAt(dropIndex.coerceIn(0, list.lastIndex))
-                keyframes.clear()
-                keyframes.addAll(list)
-            }
-            keyframes.addLast(rotated)
+    private fun postStateChanged(isDown: Boolean, motionScore: Float, hintFa: String) {
+        mainHandler.post {
+            onStateChanged(isDown, motionScore, hintFa)
         }
     }
 
-    private fun rotateAndScale(source: Bitmap, rotationDegrees: Float, maxSide: Int): Bitmap {
-        val w = source.width.coerceAtLeast(1)
-        val h = source.height.coerceAtLeast(1)
-        val scale = (maxSide.toFloat() / maxOf(w, h).toFloat()).coerceAtMost(1f)
-        if (scale >= 0.99f && rotationDegrees == 0f) return source
-
-        val matrix = Matrix().apply {
-            if (scale < 0.99f) postScale(scale, scale)
-            if (rotationDegrees != 0f) postRotate(rotationDegrees)
+    private fun computeAverageElbowAngle(pose: Pose): Float? {
+        val leftAngle = computeSideElbowAngle(
+            pose,
+            PoseLandmark.LEFT_SHOULDER,
+            PoseLandmark.LEFT_ELBOW,
+            PoseLandmark.LEFT_WRIST
+        )
+        val rightAngle = computeSideElbowAngle(
+            pose,
+            PoseLandmark.RIGHT_SHOULDER,
+            PoseLandmark.RIGHT_ELBOW,
+            PoseLandmark.RIGHT_WRIST
+        )
+        return when {
+            leftAngle != null && rightAngle != null -> (leftAngle + rightAngle) / 2f
+            leftAngle != null -> leftAngle
+            rightAngle != null -> rightAngle
+            else -> null
         }
-        return runCatching {
-            Bitmap.createBitmap(source, 0, 0, w, h, matrix, true)
-        }.getOrDefault(source)
+    }
+
+    private fun computeSideElbowAngle(
+        pose: Pose,
+        shoulderType: Int,
+        elbowType: Int,
+        wristType: Int
+    ): Float? {
+        val s = pose.getPoseLandmark(shoulderType) ?: return null
+        val e = pose.getPoseLandmark(elbowType) ?: return null
+        val w = pose.getPoseLandmark(wristType) ?: return null
+        if (
+            s.inFrameLikelihood < COUNT_CONFIDENCE_THRESHOLD ||
+            e.inFrameLikelihood < COUNT_CONFIDENCE_THRESHOLD ||
+            w.inFrameLikelihood < COUNT_CONFIDENCE_THRESHOLD
+        ) {
+            return null
+        }
+
+        val radians = atan2(w.position.y - e.position.y, w.position.x - e.position.x) -
+            atan2(s.position.y - e.position.y, s.position.x - e.position.x)
+        var degrees = abs(radians * 180.0 / PI).toFloat()
+        if (degrees > 180f) {
+            degrees = 360f - degrees
+        }
+        return degrees
+    }
+
+    companion object {
+        private const val DRAW_CONFIDENCE_THRESHOLD = 0.45f
+        private const val COUNT_CONFIDENCE_THRESHOLD = 0.55f
+        private const val DOWN_ANGLE_THRESHOLD = 105f
+        private const val UP_ANGLE_THRESHOLD = 142f
+        private const val MIN_REP_INTERVAL_MS = 420L
+        private const val STATE_UPDATE_INTERVAL_MS = 120L
+
+        private val TRACKED_LANDMARK_TYPES = intArrayOf(
+            PoseLandmark.NOSE,
+            PoseLandmark.LEFT_EYE,
+            PoseLandmark.RIGHT_EYE,
+            PoseLandmark.LEFT_EAR,
+            PoseLandmark.RIGHT_EAR,
+            PoseLandmark.LEFT_SHOULDER,
+            PoseLandmark.RIGHT_SHOULDER,
+            PoseLandmark.LEFT_ELBOW,
+            PoseLandmark.RIGHT_ELBOW,
+            PoseLandmark.LEFT_WRIST,
+            PoseLandmark.RIGHT_WRIST,
+            PoseLandmark.LEFT_HIP,
+            PoseLandmark.RIGHT_HIP,
+            PoseLandmark.LEFT_KNEE,
+            PoseLandmark.RIGHT_KNEE,
+            PoseLandmark.LEFT_ANKLE,
+            PoseLandmark.RIGHT_ANKLE
+        )
     }
 }

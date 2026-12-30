@@ -160,7 +160,7 @@ class PushUpArenaViewModel(
                 val target = _targetSeconds.value
                 if (target > 0 && next >= target) {
                     stopSet()
-                    _infoEvents.tryEmit("زمان تمام شد! می‌توانید نتیجه را با جمنای تایید یا ثبت کنید.")
+                    _infoEvents.tryEmit("زمان تمام شد! می‌توانید نتیجه را ثبت کنید.")
                     break
                 }
             }
@@ -233,7 +233,7 @@ class PushUpArenaViewModel(
                     durationSeconds = _elapsedSeconds.value.coerceAtLeast(1)
                 )
                 _aiState.value = AiCheckState.Verified(result)
-                _infoEvents.tryEmit("تحلیل هوش مصنوعی جمنای با موفقیت انجام شد!")
+                _infoEvents.tryEmit("تحلیل حرکت با موفقیت انجام شد!")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
