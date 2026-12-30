@@ -129,6 +129,14 @@
   var webGoogleClientId = '';
   var webGoogleInitialized = false;
 
+  function showWebGoogleError(msg) {
+    var errEl = document.getElementById('dojo-google-auth-error');
+    if (errEl) {
+      errEl.style.display = 'block';
+      errEl.textContent = msg;
+    }
+  }
+
   function initWebGoogleSignIn(clientId) {
     if (window.AndroidDojoBridge) return;
     if (!clientId || webGoogleInitialized) return;
@@ -143,14 +151,23 @@
             callback: function (response) {
               if (response && response.credential) {
                 window.__dojoHandleGoogleIdToken(response.credential);
+              } else {
+                showWebGoogleError('پاسخ معتبری از گوگل دریافت نشد؛ دوباره تلاش کنید.');
               }
             },
-            ux_mode: 'popup'
+            error_callback: function (err) {
+              var code = (err && err.type) ? String(err.type) : '';
+              if (code === 'popup_closed') return;
+              showWebGoogleError('پنجره ورود گوگل در این دامنه باز نشد؛ مطمئن شوید نشانی سایت در بخش Authorized JavaScript origins کنسول گوگل ثبت شده است یا با نام کاربری وارد شوید.');
+            },
+            ux_mode: 'popup',
+            use_fedcm_for_prompt: true
           });
           var webBtnHost = document.getElementById('dojo-google-web-btn');
           var fallbackBtn = document.getElementById('dojo-google-auth-btn');
           if (webBtnHost) {
-            var w = Math.max(240, Math.min(400, (webBtnHost.parentElement ? webBtnHost.parentElement.clientWidth : 340)));
+            var parentW = webBtnHost.parentElement ? webBtnHost.parentElement.clientWidth : 340;
+            var w = Math.max(200, Math.min(400, parentW || 340));
             window.google.accounts.id.renderButton(webBtnHost, {
               type: 'standard',
               theme: 'outline',
@@ -166,6 +183,7 @@
           }
         } catch (e) {
           webGoogleInitialized = false;
+          showWebGoogleError('راه‌اندازی ورود گوگل با خطا مواجه شد؛ لطفاً با نام کاربری و رمز عبور وارد شوید.');
         }
         return;
       }
@@ -186,14 +204,18 @@
       }
       if (window.google && window.google.accounts && window.google.accounts.id) {
         if (!webGoogleInitialized && webGoogleClientId) initWebGoogleSignIn(webGoogleClientId);
-        try { window.google.accounts.id.prompt(); } catch (_) {}
+        try {
+          window.google.accounts.id.prompt(function (notification) {
+            if (notification && (notification.isNotDisplayed && notification.isNotDisplayed())) {
+              showWebGoogleError('مرورگر یا تنظیمات دامنه اجازهٔ باز کردن ورود گوگل را نداد. نشانی سایت باید در Authorized JavaScript origins کنسول گوگل ثبت شود؛ فعلاً می‌توانید با نام کاربری و رمز عبور وارد شوید.');
+            }
+          });
+        } catch (_) {
+          showWebGoogleError('ورود گوگل در این مرورگر در دسترس نیست؛ لطفاً با نام کاربری و رمز عبور وارد شوید.');
+        }
         return;
       }
-      var errEl = document.getElementById('dojo-google-auth-error');
-      if (errEl) {
-        errEl.style.display = 'block';
-        errEl.textContent = 'سرویس ورود گوگل در مرورگر در دسترس نیست؛ اتصال اینترنت یا مسدودکننده مرورگر را بررسی کنید و یا با نام کاربری وارد شوید.';
-      }
+      showWebGoogleError('سرویس ورود گوگل در مرورگر بارگذاری نشد؛ اتصال اینترنت یا مسدودکننده مرورگر را بررسی کنید و یا با نام کاربری وارد شوید.');
     });
   }
 

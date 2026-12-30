@@ -936,11 +936,12 @@
   }
 
   async function security2faView() {
-    const [st, sessData, backupData, alertData] = await Promise.all([
+    const [st, sessData, backupData, alertData, oauthData] = await Promise.all([
       api('/2fa/status'),
       api('/sessions').catch(() => ({ sessions: [] })),
       api('/backups').catch(() => ({ keyStatus: null, offsiteStatus: null, backups: [] })),
-      api('/security/alerts-status').catch(() => ({ configured: false, label: 'وضعیت هشدار در دسترس نیست' }))
+      api('/security/alerts-status').catch(() => ({ configured: false, label: 'وضعیت هشدار در دسترس نیست' })),
+      api('/security/oauth-status').catch(() => null)
     ]);
     if (current !== 'security_2fa') return;
     const body = $('sectionBody');
@@ -1006,7 +1007,106 @@
       </div>
     </article>`;
 
-    body.innerHTML = twoFaHtml + sessionsHtml + alertsHtml + backupsHtml;
+    const oa = oauthData || {
+      source: 'unknown',
+      renderEnvSet: false,
+      clientId: '5918828036-9eq5ut53ujmrub4i1t7039gep5s9a6vi.apps.googleusercontent.com',
+      allowedClientIdsCount: 1,
+      suggestedOrigin: location.origin,
+      canonicalOrigin: 'https://arsalandojo.onrender.com',
+      firebaseProjectId: 'gen-lang-client-0845955527',
+      androidPackageName: 'com.aistudio.arslandojo.kxmpzq'
+    };
+    const oauthCurrentOrigin = location.origin || oa.suggestedOrigin;
+    const copyRow = (label, value, id) => `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line,#e2d9f3);border-radius:8px;background:rgba(255,255,255,.7);flex-wrap:wrap">
+      <div style="min-width:0;flex:1">
+        <div style="font-size:12px;opacity:.78">${esc(label)}</div>
+        <div dir="ltr" style="font-family:ui-monospace,monospace;font-size:12px;word-break:break-all;font-weight:600">${esc(value)}</div>
+      </div>
+      <button type="button" class="btn ghost" data-oauth-copy="${esc(value)}" data-copy-id="${esc(id)}" style="min-height:40px;padding:6px 12px;font-size:12px">کپی</button>
+    </div>`;
+
+    const oauthHtml = `<article class="academy-record" style="margin-top:14px" id="adminOauthGuideCard">
+      <h3>راهنمای تنظیم و عیب‌یابی ورود با گوگل (OAuth)</h3>
+      <p style="padding:10px;border-radius:8px;background:${oa.renderEnvSet ? '#ecfdf5' : '#fffbeb'};color:${oa.renderEnvSet ? '#065f46' : '#92400e'};font-size:13px">
+        ${oa.renderEnvSet
+          ? `متغیر GOOGLE_CLIENT_ID در سرور تنظیم شده است · تعداد شناسه‌های مجاز: ${fa(oa.allowedClientIdsCount || 1)}`
+          : `سرور در حال استفاده از شناسهٔ پیش‌فرض OAuth است · برای کنترل کامل، GOOGLE_CLIENT_ID را در تنظیمات محیطی Render ثبت کنید.`}
+      </p>
+
+      <div style="display:flex;flex-direction:column;gap:8px;margin:10px 0 12px">
+        ${copyRow('Web OAuth Client ID (برای GOOGLE_CLIENT_ID)', oa.clientId, 'cid')}
+        ${copyRow('دامنهٔ فعلی سایت (برای Authorized JavaScript origins — بدون / آخر)', oauthCurrentOrigin, 'cur-origin')}
+        ${oa.canonicalOrigin && oa.canonicalOrigin !== oauthCurrentOrigin ? copyRow('دامنهٔ اصلی سایت روی Render (بدون / آخر)', oa.canonicalOrigin, 'can-origin') : ''}
+        ${copyRow('شناسهٔ پروژه Firebase / Google Cloud', oa.firebaseProjectId, 'proj')}
+        ${copyRow('نام بستهٔ اپلیکیشن اندروید (Package Name)', oa.androidPackageName, 'pkg')}
+      </div>
+
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+        <button type="button" class="btn primary" id="adminOauthDiagBtn">بررسی زندهٔ اتصال به سرویس گوگل</button>
+        <span id="adminOauthDiagResult" style="font-size:13px"></span>
+      </div>
+
+      <details open style="margin-top:10px;border:1px solid var(--line,#e2d9f3);border-radius:10px;padding:10px 12px">
+        <summary style="cursor:pointer;font-weight:700;font-size:14px">مراحل تنظیم دقیق (وب‌سایت + Render + اندروید)</summary>
+        <ol style="margin:10px 0 4px;padding-inline-start:20px;font-size:13px;line-height:1.9">
+          <li><strong>ثبت دامنه در Google Cloud Console:</strong> وارد <code>console.cloud.google.com</code> شوید، پروژهٔ <span dir="ltr"><code>${esc(oa.firebaseProjectId)}</code></span> را انتخاب کنید و از <strong>APIs &amp; Services → Credentials</strong> روی OAuth Client ID بالا کلیک کنید.</li>
+          <li><strong>Authorized JavaScript origins:</strong> روی <strong>Add URI</strong> بزنید و نشانی دقیق سایت را <strong>بدون اسلش پایانی (<code>/</code>)</strong> اضافه کنید (مثلاً <span dir="ltr"><code>${esc(oa.canonicalOrigin)}</code></span>) و روی <strong>Save</strong> بزنید. اعمال تغییر تا ۵ دقیقه زمان می‌برد.</li>
+          <li><strong>صفحهٔ رضایت (OAuth Consent Screen / Audience):</strong> اگر وضعیت روی <strong>Testing</strong> است، یا روی <strong>Publish app</strong> بزنید تا همه وارد شوند، یا ایمیل خودتان و شاگردان را در <strong>Test users</strong> اضافه کنید.</li>
+          <li><strong>تنظیم در Render:</strong> در بخش <strong>Environment</strong>، متغیر <code>GOOGLE_CLIENT_ID</code> را برابر همین Client ID بگذارید (در صورت داشتن چند شناسه وب و اندروید، آن‌ها را با کاما در <code>GOOGLE_CLIENT_IDS</code> قرار دهید).</li>
+          <li><strong>تنظیم در Firebase (فقط برای اپلیکیشن اندروید):</strong> در <code>console.firebase.google.com</code>، زیر تنظیمات اپ <span dir="ltr"><code>${esc(oa.androidPackageName)}</code></span>، کلیدهای <strong>SHA-1</strong> و <strong>SHA-256</strong> امضای APK را اضافه کنید و در <strong>Authentication → Sign-in method</strong> گزینهٔ <strong>Google</strong> را فعال کنید.</li>
+          <li><strong>پایداری حساب‌ها در Render:</strong> برای اینکه حساب‌های ثبت‌شده (و اتصال جیمیل آن‌ها) بعد از ری‌استارت یا deploy پاک نشوند، روی پلن دارای دیسک دائمی بخش <code>disk</code> با مسیر <code>/data</code> را در Render فعال کنید.</li>
+        </ol>
+      </details>
+
+      <details style="margin-top:10px;border:1px solid var(--line,#e2d9f3);border-radius:10px;padding:10px 12px">
+        <summary style="cursor:pointer;font-weight:700;font-size:14px">جدول عیب‌یابی خطاهای رایج ورود با گوگل</summary>
+        <div style="overflow-x:auto;margin-top:8px">
+          <table class="academy-table" style="font-size:12.5px">
+            <thead><tr><th>خطا یا نشانه</th><th>علت اصلی</th><th>راه‌حل</th></tr></thead>
+            <tbody>
+              <tr>
+                <td><span dir="ltr">origin_mismatch</span> یا باز نشدن پنجره گوگل</td>
+                <td>نشانی دامنه در Authorized JavaScript origins ثبت نشده یا اسلش اضافه دارد</td>
+                <td>دقیقاً <span dir="ltr"><code>${esc(oauthCurrentOrigin)}</code></span> (بدون <code>/</code> انتها) را اضافه و ذخیره کنید.</td>
+              </tr>
+              <tr>
+                <td><span dir="ltr">Error 403: access_denied</span></td>
+                <td>برنامه در حالت Testing است و ایمیل کاربر در لیست نیست</td>
+                <td>اپ را Publish کنید یا ایمیل را در بخش Test users اضافه کنید.</td>
+              </tr>
+              <tr>
+                <td>«توکن گوگل متعلق به این برنامه نیست»</td>
+                <td>عدم تطابق مقدار <code>aud</code> توکن با <code>GOOGLE_CLIENT_ID</code></td>
+                <td><code>GOOGLE_CLIENT_ID</code> و <code>GOOGLE_CLIENT_IDS</code> در Render را دقیقاً با مقدار کلاینت وب/اندروید هماهنگ کنید.</td>
+              </tr>
+              <tr>
+                <td>«جیمیل حساب گوگل تأیید نشده است»</td>
+                <td>حساب گوگل هنوز ایمیل تأییدشده ندارد</td>
+                <td>کاربر از حساب جیمیل تأییدشده استفاده کند یا با نام کاربری وارد شود.</td>
+              </tr>
+              <tr>
+                <td>خطای <span dir="ltr">28444</span> / <span dir="ltr">DEVELOPER_ERROR</span> در اندروید</td>
+                <td>SHA-1 یا SHA-256 کلید امضای APK در Firebase ثبت نشده</td>
+                <td>هر دو اثرانگشت SHA-1 و SHA-256 فایل امضا (debug/release) را در Firebase اضافه کنید و <code>google-services.json</code> جدید بگیرید.</td>
+              </tr>
+              <tr>
+                <td>هدایت به فرم ثبت‌نام بعد از انتخاب گوگل</td>
+                <td>جیمیل هنوز به هیچ حساب کاربری شاگردی متصل نیست</td>
+                <td>فرم ثبت‌نام با جیمیل پرشده باز می‌شود؛ یک‌بار تکمیل کنید تا دفعهٔ بعد مستقیم وارد پنل شوید.</td>
+              </tr>
+              <tr>
+                <td>بارگذاری نشدن دکمه گوگل یا خطای شبکه</td>
+                <td>مسدودکننده تبلیغات (AdBlocker)، کوکی‌های شخص ثالث یا اختلال اینترنت</td>
+                <td>AdBlocker را برای دامنه غیرفعال کنید، دسترسی به <code>accounts.google.com</code> را بررسی کنید یا با نام کاربری و رمز وارد شوید.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </article>`;
+
+    body.innerHTML = twoFaHtml + sessionsHtml + alertsHtml + backupsHtml + oauthHtml;
 
     if (st.enabled) {
       $('admin2faDisableForm').onsubmit = async ev => {
@@ -1117,6 +1217,40 @@
         a.remove();
       } catch (err) { error(err); }
     });
+    body.querySelectorAll('[data-oauth-copy]').forEach(btn => btn.onclick = async () => {
+      const val = btn.dataset.oauthCopy || '';
+      const orig = btn.textContent;
+      try {
+        await navigator.clipboard.writeText(val);
+        btn.textContent = 'کپی شد ✓';
+        setTimeout(() => { btn.textContent = orig; }, 1800);
+      } catch {
+        btn.textContent = 'ناموفق';
+        setTimeout(() => { btn.textContent = orig; }, 1800);
+      }
+    });
+    if ($('adminOauthDiagBtn')) {
+      $('adminOauthDiagBtn').onclick = async () => {
+        const btn = $('adminOauthDiagBtn');
+        const out = $('adminOauthDiagResult');
+        btn.disabled = true;
+        if (out) { out.textContent = 'در حال بررسی...'; out.style.color = ''; }
+        const checks = [];
+        const isHttps = location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+        checks.push(isHttps ? 'بستر امن (HTTPS) ✓' : 'هشدار: باید از HTTPS استفاده شود');
+        let gsiReachable = false;
+        try {
+          await fetch('https://accounts.google.com/gsi/client', { method: 'GET', mode: 'no-cors', cache: 'no-store' });
+          gsiReachable = true;
+        } catch { gsiReachable = false; }
+        checks.push(gsiReachable ? 'دسترسی مرورگر به accounts.google.com ✓' : 'عدم دسترسی به accounts.google.com (اینترنت یا AdBlocker را بررسی کنید)');
+        if (out) {
+          out.textContent = checks.join(' · ');
+          out.style.color = (isHttps && gsiReachable) ? '#059669' : '#b45309';
+        }
+        btn.disabled = false;
+      };
+    }
   }
 
   async function start() {

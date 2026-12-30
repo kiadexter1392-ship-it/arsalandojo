@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 const { lifetimeSeconds, RENEW_INTERVAL_SECONDS } = require('./session-policy');
 const { normalizeMemberDetails } = require('./member-details');
 const storage = require('./storage');
+const { enNum } = require('./jalali');
 const { DatabaseSync } = require('node:sqlite');
 
 const DATA_DIR = process.env.ARSLAN_DATA_DIR || path.join(__dirname, '..', 'data');
@@ -61,7 +62,7 @@ for (let attempt = 0; attempt < 25; attempt += 1) {
 }
 
 try {
-  db.exec('PRAGMA synchronous = NORMAL;');
+  db.exec('PRAGMA synchronous = FULL;');
   db.exec('PRAGMA temp_store = MEMORY;');
   db.exec('PRAGMA cache_size = -16000;');
 } catch { /* غیرحیاتی */ }
@@ -541,6 +542,22 @@ function verifyPassword(password, hash, salt) {
   }
 }
 
+function verifyPasswordWithDigitFallback(password, hash, salt) {
+  if (verifyPassword(password, hash, salt)) return true;
+  if (typeof password === 'string' && /[۰-۹٠-٩]/.test(password)) {
+    const normalized = enNum(password);
+    if (normalized !== password) {
+      return verifyPassword(normalized, hash, salt);
+    }
+  }
+  return false;
+}
+
+function checkpointPassive() {
+  if (!walEnabled) return;
+  try { db.exec('PRAGMA wal_checkpoint(PASSIVE);'); } catch { /* ignore */ }
+}
+
 const _DUMMY_SALT = crypto.randomBytes(16).toString('hex');
 const _DUMMY_HASH = crypto.scryptSync(crypto.randomBytes(24).toString('hex'), _DUMMY_SALT, 64, { N: 16384, r: 8, p: 1 }).toString('hex');
 function dummyVerifyPassword(password) {
@@ -724,6 +741,7 @@ function createUser(data, role = 'member') {
     data.discipline || data.style || null,
     data.blood_group || null
   );
+  checkpointPassive();
   return findById(info.lastInsertRowid);
 }
 
@@ -1139,6 +1157,7 @@ function setPassword(userId, password) {
   const { hash, salt } = hashPassword(password);
   run('UPDATE users SET password_hash = ?, password_salt = ?, updated_at = ? WHERE id = ?', hash, salt, now(), Number(userId));
   run('DELETE FROM sessions WHERE user_id = ?', Number(userId));
+  checkpointPassive();
 }
 
 /* ------------------------------- اطلاعیه‌ها ------------------------------- */
@@ -2046,7 +2065,7 @@ module.exports = {
   consumeRateLimit,
   getLockout, setLockout, clearLockout,
   recordSecurityEvent, listSecurityEvents, securityEventStats,
-  hashPassword, verifyPassword, dummyVerifyPassword,
+  hashPassword, verifyPassword, verifyPasswordWithDigitFallback, dummyVerifyPassword,
   findByUsername, findByEmail, normalizeEmail, findById, isKarateDiscipline, publicUser, createUser, updateUser, deleteUser, deleteMemberCascade, listMembers,
   getUserInsurance, setUserInsurance,
   getUserPhoto, setUserPhoto,

@@ -269,7 +269,7 @@ app.post('/api/login', (ctx) => {
   const user = db.findByUsername(uname);
   const isAdminAccount = user && !!db.get('SELECT user_id FROM academy_admins WHERE user_id=?', user.id);
   const passwordOk = (user && user.role === 'coach' && !isAdminAccount)
-    ? db.verifyPassword(password, user.password_hash, user.password_salt)
+    ? db.verifyPasswordWithDigitFallback(password, user.password_hash, user.password_salt)
     : db.dummyVerifyPassword(password);
   if (!passwordOk) {
     recordFailedLogin('coach', uname, { ip });
@@ -316,7 +316,7 @@ app.post('/login', (ctx) => {
   const user = db.findByUsername(uname);
   const isAdminAccount = user && !!db.get('SELECT user_id FROM academy_admins WHERE user_id=?', user.id);
   const passwordOk = (user && user.role === 'coach' && !isAdminAccount)
-    ? db.verifyPassword(b.password, user.password_hash, user.password_salt)
+    ? db.verifyPasswordWithDigitFallback(b.password, user.password_hash, user.password_salt)
     : db.dummyVerifyPassword(b.password);
   if (!passwordOk) {
     recordFailedLogin('coach', uname, { ip });

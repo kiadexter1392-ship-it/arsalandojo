@@ -854,6 +854,29 @@ function mount(app, options) {
       auth(ctx);
       ctx.json({ ok: true, ...alerts.getAlertsStatus() });
     });
+    app.get(base+'/security/oauth-status', ctx => {
+      auth(ctx);
+      const defaultClientId = '5918828036-9eq5ut53ujmrub4i1t7039gep5s9a6vi.apps.googleusercontent.com';
+      const envClientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+      const activeClientId = envClientId || defaultClientId;
+      const allowedList = String(process.env.GOOGLE_CLIENT_IDS || envClientId || defaultClientId)
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean);
+      const host = isValidHostHeader(ctx.req.headers.host) ? String(ctx.req.headers.host).trim() : '';
+      const proto = String(ctx.req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'http' && !process.env.FORCE_HTTPS ? 'http' : 'https';
+      ctx.json({
+        ok: true,
+        source: envClientId ? 'env' : 'default',
+        renderEnvSet: Boolean(envClientId),
+        clientId: activeClientId,
+        allowedClientIdsCount: new Set(allowedList).size,
+        suggestedOrigin: host ? `${proto}://${host}` : 'https://arsalandojo.onrender.com',
+        canonicalOrigin: 'https://arsalandojo.onrender.com',
+        firebaseProjectId: 'gen-lang-client-0845955527',
+        androidPackageName: 'com.aistudio.arslandojo.kxmpzq'
+      });
+    });
     app.post(base+'/security/alerts-test', async ctx => {
       mutating(ctx);
       const u = auth(ctx);

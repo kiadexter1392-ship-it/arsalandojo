@@ -468,7 +468,7 @@ app.post('/login', (ctx) => {
   }
   const u = db.findByUsername(uname);
   const passwordOk = (u && u.role === 'member')
-    ? db.verifyPassword(b.password, u.password_hash, u.password_salt)
+    ? db.verifyPasswordWithDigitFallback(b.password, u.password_hash, u.password_salt)
     : db.dummyVerifyPassword(b.password);
   if (!passwordOk) {
     recordFailedLogin('member', uname, { ip });
@@ -508,7 +508,7 @@ app.post('/api/login', (ctx) => {
   }
   const u = db.findByUsername(uname);
   const passwordOk = (u && u.role === 'member')
-    ? db.verifyPassword(password, u.password_hash, u.password_salt)
+    ? db.verifyPasswordWithDigitFallback(password, u.password_hash, u.password_salt)
     : db.dummyVerifyPassword(password);
   if (!passwordOk) {
     recordFailedLogin('member', uname, { ip });
@@ -534,7 +534,13 @@ app.post('/api/auth/google', async (ctx) => {
     return bad(ctx, 'تعداد تلاش بیش از حد — لطفاً چند دقیقه صبر کنید', 429);
   }
   const { idToken } = ctx.body || {};
-  const verified = await verifyGoogleIdToken(idToken);
+  let verified;
+  try {
+    verified = await verifyGoogleIdToken(idToken);
+  } catch (err) {
+    logSecurityEvent('google_login_failed', { scope: 'member', ip, route: '/api/auth/google', status: (err && err.status) || 401 });
+    return bad(ctx, (err && err.message) || 'خطا در ورود با گوگل', (err && err.status) || 401);
+  }
   const u = db.findByEmail(verified.email);
   if (!u) {
     return ctx.json({
@@ -553,6 +559,7 @@ app.post('/api/auth/google', async (ctx) => {
   authSession.signIn(ctx, u.id, SITE, app.cookieName);
   u.last_seen_at = db.touchUserPresence(u.id, true);
   db.logActivity(u.id, u.full_name, 'با گوگل وارد پنل کاربری شد', verified.email);
+  logSecurityEvent('google_login_success', { scope: 'member', userId: u.id, ip, route: '/api/auth/google', status: 200 });
   ctx.json({
     ok: true,
     registered: true,
